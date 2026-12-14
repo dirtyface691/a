@@ -13,7 +13,6 @@
       <button data-vista="vender" data-roles="admin cajero" class="activo">Vender <kbd>F1</kbd></button>
       <button data-vista="dia" data-roles="admin cajero">Ventas del día</button>
       <button data-vista="caja" data-roles="admin cajero">Caja y cierre</button>
-      <button data-vista="clientes" data-roles="admin cajero">Clientes</button>
       <button data-vista="productos" data-roles="admin">Productos</button>
       <button data-vista="stock" data-roles="admin bodeguero">Stock</button>
       <button data-vista="compras" data-roles="admin bodeguero">Compras</button>
@@ -90,21 +89,13 @@
             <div id="v-total" class="total">$0</div>
           </div>
           <div id="v-desglose" class="desglose" hidden></div>
-          <div class="cliente-venta">
-            <span>Cliente: <strong id="v-cliente-nombre">sin cliente</strong></span>
-            <span>
-              <button id="v-cliente-elegir" class="mini">Elegir</button>
-              <button id="v-cliente-quitar" class="mini" hidden title="Quitar cliente">✕</button>
-            </span>
-          </div>
           <button id="v-descuento" class="mini enlace">Descuento a toda la venta…</button>
           <div class="medios" id="v-medios">
             <button data-medio="efectivo" class="medio activo">Efectivo</button>
             <button data-medio="debito" class="medio">Débito</button>
             <button data-medio="credito" class="medio">Crédito</button>
             <button data-medio="transferencia" class="medio">Transferencia</button>
-            <button data-medio="vale" class="medio">Vale de cambio</button>
-            <button data-medio="cuenta" class="medio">Fiado (cuenta)</button>
+            <button data-medio="vale" class="medio ancho">Vale de cambio</button>
             <button data-medio="mixto" class="medio ancho">Dividir el pago (mixto)</button>
           </div>
           <div id="v-bloque-efectivo">
@@ -390,21 +381,6 @@
       </div>
     </section>
 
-    <!-- ============ CLIENTES ============ -->
-    <section id="vista-clientes" class="vista">
-      <div class="acciones">
-        <input id="cl-buscar" type="search" placeholder="Buscar por nombre, RUT o teléfono">
-        <span class="espacio"></span>
-        <button id="cl-nuevo" class="primario">Nuevo cliente</button>
-      </div>
-      <div class="tabla-contenedor">
-        <table class="tabla" id="cl-tabla">
-          <thead><tr><th>Nombre</th><th>RUT</th><th>Teléfono</th><th class="num">Debe</th><th class="num">Límite de crédito</th><th></th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </section>
-
     <!-- ============ COMPRAS ============ -->
     <section id="vista-compras" class="vista">
       <div class="subpestanas" id="co-pestanas">
@@ -420,7 +396,8 @@
             <option value="">Todas</option>
           </select>
           <span class="espacio"></span>
-          <button id="oc-sugerido" class="secundario" data-roles="admin">Crear desde el sugerido de compra</button>
+          <button id="oc-automatico" class="primario" data-roles="admin" title="Crea una orden por proveedor con lo que está bajo el stock mínimo">Lista de compras automática</button>
+          <button id="oc-sugerido" class="secundario" data-roles="admin">Revisar el sugerido por proveedor</button>
           <button id="oc-nueva" class="primario" data-roles="admin">Nueva orden</button>
         </div>
         <div class="tabla-contenedor">
@@ -466,8 +443,8 @@
             <option value="bajo">Stock bajo o negativo</option>
             <option value="mermas">Mermas</option>
           </optgroup>
-          <optgroup label="Clientes">
-            <option value="cobrar">Cuentas por cobrar (fiado)</option>
+          <optgroup label="Control">
+            <option value="auditoria">Registro de cambios (auditoría)</option>
           </optgroup>
         </select>
         <label class="r-fechas">Desde <input id="r-desde" type="date"></label>
@@ -510,6 +487,32 @@
           <h2>Inventario</h2>
           <label>Bodega de venta (de aquí se descuentan las ventas) <select name="bodega_venta" id="cfg-bodega"></select></label>
           <label>Avisar los vencimientos con cuántos días de anticipación <input name="dias_aviso_vencimiento" type="number" min="0" max="365"></label>
+          <label class="check"><input name="permitir_stock_negativo" type="checkbox"> Permitir vender aunque el sistema diga que no hay stock</label>
+          <label>Cómo calcular el costo de los productos al recibir mercadería
+            <select name="metodo_costo">
+              <option value="promedio">Costo promedio ponderado (recomendado)</option>
+              <option value="ultimo">Costo de la última compra</option>
+            </select></label>
+          <h2>Resumen diario al cerrar la caja</h2>
+          <p class="ayuda">Al cerrar la caja se arma un resumen con lo vendido y lo que falta reponer, por proveedor.</p>
+          <label class="check"><input name="enviar_resumen_correo" type="checkbox"> Enviarlo por correo automáticamente</label>
+          <label>Correo que recibe el resumen <input name="correo_destino" type="email" placeholder="dueño@gmail.com"></label>
+          <div class="fila">
+            <label>Servidor de correo (SMTP) <input name="smtp_servidor" type="text" placeholder="En blanco: automático"></label>
+            <label>Puerto <input name="smtp_puerto" type="number" min="1" max="65535" placeholder="465"></label>
+          </div>
+          <div class="fila">
+            <label>Correo que envía <input name="smtp_usuario" type="text" placeholder="minegocio@gmail.com"></label>
+            <label>Clave de aplicación <input id="cfg-smtp-clave" type="password" autocomplete="new-password" placeholder="Sin cambios"></label>
+          </div>
+          <p class="ayuda" id="cfg-smtp-estado">Con Gmail, Outlook o Yahoo el servidor se puede dejar en blanco. La clave es una "contraseña de aplicación"
+            (cuenta de Google → Seguridad → Verificación en 2 pasos → Contraseñas de aplicaciones). La clave se guarda cifrada en este computador.</p>
+          <div class="pie-acciones"><button type="button" id="cfg-probar-correo" class="secundario">Enviar correo de prueba</button></div>
+          <label>WhatsApp que recibe el resumen (con código de país) <input name="whatsapp_resumen" type="tel" placeholder="56912345678 (11 dígitos)"></label>
+          <label class="check"><input name="abrir_whatsapp_al_cerrar" type="checkbox"> Abrir WhatsApp con el resumen al cerrar la caja (luego se toca Enviar)</label>
+          <div class="pie-acciones"><button type="button" id="cfg-probar-whatsapp" class="secundario">Probar WhatsApp</button></div>
+          <h2>Impuestos</h2>
+          <label>Tasa de IVA incluida en los precios (%) <input name="tasa_iva" type="number" min="0" max="50" step="0.1"></label>
           <div class="pie-acciones"><button type="submit" class="primario">Guardar configuración</button></div>
         </form>
         <div class="tarjeta">
@@ -526,8 +529,15 @@
           <p class="ayuda" id="cfg-version"></p>
         </div>
         <div class="tarjeta">
+          <h2>Revisión de los datos</h2>
+          <p class="ayuda">Revisa que el stock, las ventas, los pagos y los vales cuadren. Se hace sola cada vez
+            que se abre el programa; aquí puede hacerla cuando quiera.</p>
+          <div id="cfg-integridad"></div>
+          <div class="pie-acciones"><button id="cfg-revisar" class="secundario">Revisar ahora</button></div>
+        </div>
+        <div class="tarjeta">
           <h2>Usuarios</h2>
-          <p class="ayuda">El cajero vende, abre y cierra la caja, ve las ventas del día y atiende clientes.
+          <p class="ayuda">El cajero vende, abre y cierra la caja, y ve las ventas del día.
             El bodeguero maneja stock, bodegas, tomas de inventario y recibe las compras.
             Precios, reportes, promociones, anulaciones, devoluciones y configuración quedan para el administrador.</p>
           <table class="tabla" id="u-tabla">
@@ -572,6 +582,7 @@
         <label>Stock máximo (hasta dónde reponer) <input name="stock_maximo" type="text" inputmode="decimal"></label>
         <label>Próximo vencimiento <input name="vence" type="date"></label>
       </div>
+      <label>Proveedor habitual (para la lista de compras automática) <select name="proveedor_id" id="prod-proveedor"></select></label>
       <label class="check"><input name="activo" type="checkbox" checked> Activo (se puede vender)</label>
       <p id="prod-margen" class="ayuda"></p>
       <p id="prod-error" class="error"></p>
@@ -628,6 +639,7 @@
   </dialog>
 
   <div id="aviso" class="aviso" hidden></div>
+  <div id="alerta-disco" class="alerta-disco" hidden></div>
 
   <script src="formato.js"></script>
   <script src="app.js"></script>

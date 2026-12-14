@@ -1,11 +1,11 @@
 # CajaLuz: punto de venta
 
 Programa de escritorio para Windows con ventas, stock, cierre de caja y reportes.
-Versión 2.0.0.
+Versión 2.2.1.
 
 ## Instalar
 
-1. Copie `CajaLuz-Instalador-2.0.0.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
+1. Copie `CajaLuz-Instalador-2.2.1.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
 2. Si Windows muestra "Windows protegió su PC", haga clic en **Más información → Ejecutar de todas formas**.
    El aviso sale porque el programa no tiene firma digital comprada.
 3. Siga los pasos (Siguiente → Instalar → Terminar). No pide clave de administrador.
@@ -33,12 +33,62 @@ Para recuperar un respaldo: Configuración → **Restaurar un respaldo…** (sol
 revise la fecha de la última venta que muestra y confirme. Antes de reemplazar, el programa guarda una copia de los
 datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás restaurando esa copia.
 
+## Novedades de la versión 2.2
+
+- **2.2.1:** con Gmail, Outlook o Yahoo el servidor de correo se completa solo; "Enviar correo de prueba" guarda antes
+  la configuración y explica el error si falla (por ejemplo, si se usó la clave normal en vez de la de aplicación);
+  se revisa que el número de WhatsApp chileno tenga 11 dígitos (si se escribe sin el 56, se agrega solo) y hay un
+  botón **Probar WhatsApp**.
+
+- **Resumen diario al cerrar la caja.** Al cerrar, CajaLuz muestra lo vendido (total, IVA, medios de pago,
+  diferencia del arqueo, productos más vendidos) y **lo que falta reponer**, agrupado por proveedor.
+  Se puede copiar, enviar por correo y abrir en WhatsApp.
+  - **Correo:** Configuración → "Resumen diario al cerrar la caja". Marque "Enviar por correo", escriba el correo
+    que lo recibe y los datos del correo que lo envía. Con Gmail: servidor `smtp.gmail.com`, puerto `465`, usuario = su
+    correo Gmail y como clave una **contraseña de aplicación** (Cuenta de Google → Seguridad → Verificación en dos pasos →
+    Contraseñas de aplicaciones), no la clave normal. Use **Probar correo** para revisar. La clave se guarda cifrada en el
+    computador (Windows) y nunca se muestra.
+  - **WhatsApp:** escriba el número con código de país (ej. 56912345678). Al cerrar se abre WhatsApp con el mensaje listo
+    y usted solo toca **Enviar**. El envío totalmente automático, sin tocar nada, requiere la API de WhatsApp Business
+    (servicio externo pagado) y no viene incluido.
+  - Si el correo falla (sin internet, clave mala), el cierre igual queda guardado; solo se avisa que no se envió.
+- **Lista de compras automática** (Compras → "Lista de compras automática"): crea un pedido en borrador para
+  **cada proveedor** con los productos bajo el stock mínimo, pidiendo hasta el stock máximo y descontando lo que ya está
+  pedido. Cada pedido se puede revisar, editar, imprimir o mandar por WhatsApp, y al recibirlo suma el stock como siempre.
+  En la ficha de cada producto se puede elegir su **proveedor habitual**; si no tiene, se usa el último al que se le compró.
+
+## Novedades de la versión 2.1
+
+- **2.1.1:** se quitó la sección Clientes, la elección de cliente al vender y el fiado (cuenta corriente),
+  porque el local no registra clientes. Las ventas antiguas con cliente o fiado, si las hubiera, se siguen viendo en los reportes.
+
+- **Los datos no se pierden ni se duplican si falla el disco.** Si no se puede guardar (disco lleno, pendrive,
+  antivirus), la venta igual queda hecha, aparece un aviso rojo arriba y el programa reintenta solo cada 15 segundos.
+  Cada guardado se fuerza al disco antes de reemplazar el archivo, así un corte de luz no lo deja a medias.
+- **Datos dañados:** si `caja.db` no se puede leer, el programa lo deja aparte (`caja.db.danado-…`, no lo borra)
+  y ofrece recuperar el respaldo más reciente que sí sirva.
+- **Un solo computador a la vez:** si la carpeta de datos está en red u OneDrive y otro computador ya tiene CajaLuz
+  abierto con esos datos, el segundo no abre (así no se pisan las ventas). Si un equipo se apagó de golpe, se libera en 5 minutos.
+- **Revisión de los datos** al abrir y en Configuración: revisa que el stock, las ventas, los pagos y los vales cuadren,
+  y corrige sola el stock total si no coincide con las bodegas.
+- **Registro de cambios (auditoría)** en Reportes: quién cambió precios o costos, anuló ventas, hizo devoluciones,
+  abrió o cerró caja (con la diferencia), cambió usuarios o configuración, e ingresos con PIN incorrecto.
+- **Costo promedio ponderado** al recibir mercadería (o costo de la última compra, se elige en Configuración).
+  Cada movimiento de stock guarda el costo del momento (kardex valorizado).
+- **IVA:** el cierre de caja, las ventas del día y el reporte por día muestran el neto y el IVA (tasa en Configuración, 19 % por defecto).
+- **Stock negativo opcional:** en Configuración se puede impedir vender o mermar más de lo que hay.
+- Devoluciones: nunca devuelven más de lo pagado (aunque se devuelva de a poco) y no permiten devolver
+  en efectivo más de lo que hay en la caja. Un vale no se puede usar dos veces en la misma venta por sobre su saldo.
+- El cajero ya no ve costos en ninguna pantalla (tampoco dentro del detalle de una venta).
+- Errores inesperados quedan anotados en `Documentos\CajaLuz\errores.log`.
+- Diseño renovado: barra superior, categorías con color, tarjetas de productos, pedido y pantalla de ingreso.
+
 ## Primer uso
 
 0. **Administrador:** la primera vez el programa pide crear el usuario administrador, con un PIN de 4 a 8 números.
    Después, en **Configuración → Usuarios**, cree un usuario **Cajero** para cada persona que atiende.
    Hay tres roles:
-   - **Cajero:** Vender, Ventas del día, Caja y cierre y Clientes.
+   - **Cajero:** Vender, Ventas del día y Caja y cierre.
    - **Bodeguero:** Stock y Compras (recibir órdenes). No vende ni cambia precios.
    - **Administrador:** todo, incluidos productos, precios, promociones, reportes y configuración.
 
@@ -66,8 +116,7 @@ datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás re
 | Ver la historia de un producto | Productos → Movimientos | Muestra cada venta, entrada y ajuste, con el stock que quedó. |
 | Cerrar el día | Caja y cierre | Cuente el efectivo, escríbalo y presione **Cerrar caja e imprimir**. Se imprime el cierre (con quién abrió y cerró, ventas por cajero y productos vendidos) y se guarda un respaldo. |
 | Descuento | Vender | En cada línea (enlace **%** del producto) o a toda la venta (**Descuento**). Las promociones (3×2, % por categoría, precio mayorista) se aplican solas; no se suman con un descuento manual, se usa el mayor. |
-| Pagar con varios medios | Vender → **Mixto** | Reparta el total entre efectivo, débito, crédito, transferencia, vale o cuenta del cliente. |
-| Venta fiada | Vender → Cliente → medio **Cuenta** | Queda en la cuenta corriente del cliente, hasta su límite de crédito. El abono se registra en Clientes → Ver. |
+| Pagar con varios medios | Vender → **Mixto** | Reparta el total entre efectivo, débito, crédito, transferencia o vale. |
 | Devolución o cambio | Ventas del día → Ver → **Devolución o cambio** | Elija qué productos vuelven, si regresan al stock o son merma, y cómo se devuelve el dinero (efectivo, medio original o **vale** para un cambio). El vale se usa como medio de pago. |
 | Entrada o retiro de dinero | Caja y cierre | Registre ingresos (sencillo) y retiros (pago a un proveedor, gastos). Se descuentan del efectivo esperado. |
 | Varias bodegas | Stock → Bodegas / Traslado | Cada bodega tiene su stock. El traslado deja registro de quién, cuándo y cuánto. Se vende desde la bodega elegida en Configuración. |

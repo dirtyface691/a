@@ -506,7 +506,8 @@ test('orden de compra, recepción parcial y precios del proveedor', async () => 
   assert.strictEqual(r.estado, 'parcial');
   assert.strictEqual(bd.stockEnBodega(leche.id, bodega.id), 12);
   const p = bd.productoPorId(leche.id);
-  assert.strictEqual(p.costo, 730);
+  // Costo promedio ponderado: (2 x 700 + 12 x 730) / 14 = 725,7 -> 726
+  assert.strictEqual(p.costo, 726);
   assert.strictEqual(p.vence, '2027-01-15');
   r = bd.recibirOrden({ oc_id: o.id, items: [{ producto_id: leche.id, cantidad: 12 }] });
   assert.strictEqual(r.estado, 'recibida');
@@ -555,4 +556,265 @@ test('revisarRespaldo reconoce un respaldo y rechaza otros archivos', async () =
   const otro = path.join(path.dirname(archivo), 'otro.db');
   fs.writeFileSync(otro, 'no es una base de datos');
   await assert.rejects(BaseDatos.revisarRespaldo(otro), /no es un respaldo/);
+});
+
+// ---------- robustez del backend (2.1) ----------
+
+test('si el disco falla después de vender, la venta no se informa como fallida y se guarda al reintentar', async () => {
+  const { bd, archivo } = await nueva();
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Pan', precio: 1000, stock: 10 });
+  bd.abrirCaja(0);
+  const original = bd.guardar.bind(bd);
+  let falla = true;
+  bd.guardar = function () {
+    if (falla) throw new Error('disco lleno');
+    return original();
+  };
+  const v = bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 2 }], medio_pago: 'debito' });
+  assert.ok(v.id, 'la venta queda hecha');
+  assert.deepStrictEqual(bd.estadoGuardado(), { pendiente: true, error: 'disco lleno' });
+  falla = false;
+  assert.deepStrictEqual(bd.estadoGuardado(), { pendiente: false, error: '' });
+  const otra = await BaseDatos.abrir(archivo);
+  assert.strictEqual(otra.obtenerVenta(v.id).total, 2000);
+});
+
+test('el control de relaciones sigue activo después de guardar', async () => {
+  const { bd } = await nueva();
+  bd.guardar();
+  bd.guardar();
+  assert.strictEqual(bd.uno('PRAGMA foreign_keys').foreign_keys, 1);
+  assert.throws(() => bd.ejecutar('INSERT INTO venta_items (venta_id, nombre, cantidad, precio, subtotal) VALUES (999, ?, 1, 1, 1)', ['x']), /FOREIGN KEY/);
+});
+
+test('una transacción dentro de otra no rompe y un error deshace todo', async () => {
+  const { bd } = await nueva();
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Pan', precio: 1000, stock: 5 });
+  assert.throws(() =>
+    bd.transaccion(() => {
+      bd.ajustarStock({ producto_id: p.id, stock_contado: 50 });
+      throw new Error('falla a mitad');
+    })
+  );
+  assert.strictEqual(bd.productoPorId(p.id).stock, 5);
+});
+
+test('un archivo dañado se reconoce y no se sobrescribe', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cajaluz-'));
+  const archivo = path.join(dir, 'caja.db');
+  fs.writeFileSync(archivo, 'esto no es una base de datos '.repeat(200));
+  await assert.rejects(BaseDatos.abrir(archivo), (e) => e.code === 'DANADA');
+  assert.match(fs.readFileSync(archivo, 'utf8'), /no es una base/);
+});
+
+test('si solo quedó el temporal de un guardado, se recupera', async () => {
+  const { bd, archivo } = await nueva();
+  bd.guardarProducto({ codigo: '1', nombre: 'Pan', precio: 1000 });
+  fs.renameSync(archivo, archivo + '.tmp');
+  const otra = await BaseDatos.abrir(archivo);
+  assert.strictEqual(otra.productoPorCodigo('1').nombre, 'Pan');
+});
+
+test('bloqueo: otro computador no puede abrir los mismos datos, salvo que el bloqueo esté abandonado', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cajaluz-'));
+  const archivo = path.join(dir, 'caja.db');
+  const { tomarBloqueo } = require('../src/db');
+  const caja1 = tomarBloqueo(archivo, { equipo: 'CAJA-1', pid: 111, ahoraMs: 1_000_000 });
+  assert.throws(() => tomarBloqueo(archivo, { equipo: 'CAJA-2', pid: 222, ahoraMs: 1_060_000 }), (e) => e.code === 'BLOQUEADO' && /CAJA-1/.test(e.message));
+  // 6 minutos sin latido: abandonado.
+  const caja2 = tomarBloqueo(archivo, { equipo: 'CAJA-2', pid: 222, ahoraMs: 1_000_000 + 6 * 60_000 });
+  caja1.soltar(); // no borra el bloqueo de otro
+  assert.ok(fs.existsSync(archivo + '.lock'));
+  caja2.soltar();
+  assert.ok(!fs.existsSync(archivo + '.lock'));
+});
+
+test('stock negativo: se puede prohibir vender o mermar más de lo que hay', async () => {
+  const { bd } = await nueva();
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Pan', precio: 1000, stock: 3 });
+  bd.abrirCaja(0);
+  // Por defecto se permite (el conteo puede estar atrasado).
+  bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 4 }], medio_pago: 'debito' });
+  assert.strictEqual(bd.productoPorId(p.id).stock, -1);
+  bd.guardarConfig({ permitir_stock_negativo: '0' });
+  bd.ajustarStock({ producto_id: p.id, stock_contado: 2 });
+  assert.throws(
+    () => bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 1 }, { producto_id: p.id, cantidad: 2 }], medio_pago: 'debito' }),
+    /No hay stock suficiente de "Pan" \(quedan 2\)/
+  );
+  assert.throws(() => bd.registrarMerma({ producto_id: p.id, cantidad: 5, motivo: 'vencido' }), /No hay stock suficiente/);
+  bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 2 }], medio_pago: 'debito' });
+  assert.strictEqual(bd.productoPorId(p.id).stock, 0);
+  assert.throws(() => bd.guardarConfig({ permitir_stock_negativo: 'quizas' }), /no válida/);
+});
+
+test('costo: promedio ponderado por defecto o último costo, y el kardex guarda el valor', async () => {
+  const { bd } = await nueva();
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Arroz', precio: 1500, costo: 1000, stock: 10 });
+  bd.entradaMercaderia({ items: [{ producto_id: p.id, cantidad: 10, costo: 1200 }] });
+  assert.strictEqual(bd.productoPorId(p.id).costo, 1100);
+  bd.guardarConfig({ metodo_costo: 'ultimo' });
+  bd.entradaMercaderia({ items: [{ producto_id: p.id, cantidad: 5, costo: 1300 }] });
+  assert.strictEqual(bd.productoPorId(p.id).costo, 1300);
+  const k = bd.reporteKardex(p.id, '2000-01-01', '2999-12-31');
+  assert.deepStrictEqual(k.map((m) => [m.tipo, m.cantidad, m.costo]), [['inicial', 10, 1000], ['entrada', 10, 1100], ['entrada', 5, 1300]]);
+  assert.strictEqual(k[1].valor, 11000);
+  assert.ok(bd.reporteAuditoria('2000-01-01', '2999-12-31', 'Costo').length >= 2);
+});
+
+test('vales: usar el mismo vale dos veces en una venta no pasa de su saldo', async () => {
+  const { bd } = await nueva();
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Polera', precio: 10000, stock: 10 });
+  bd.abrirCaja(50000);
+  const v = bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 1 }], medio_pago: 'efectivo', pago_con: 10000 });
+  const d = bd.devolver({ venta_id: v.id, items: [{ venta_item_id: v.items[0].id, cantidad: 1 }], medio: 'vale', motivo: 'talla' });
+  const codigo = d.vale_codigo;
+  assert.throws(
+    () => bd.registrarVenta({
+      items: [{ producto_id: p.id, cantidad: 2 }],
+      pagos: [{ medio: 'vale', monto: 10000, referencia: codigo }, { medio: 'vale', monto: 10000, referencia: codigo }],
+    }),
+    /tiene saldo 10000/
+  );
+});
+
+test('devoluciones: nunca se devuelve más de lo pagado y el efectivo debe alcanzar', async () => {
+  const { bd } = await nueva();
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Lápiz', precio: 333, stock: 10 });
+  bd.abrirCaja(0);
+  const v = bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 3 }], medio_pago: 'debito', descuento: { tipo: 'monto', valor: 100 } });
+  assert.strictEqual(v.total, 899);
+  // Se devuelve de a uno: la suma de las tres devoluciones es exactamente lo pagado.
+  const ops = [];
+  for (let i = 0; i < 3; i++) {
+    ops.push(bd.devolver({ venta_id: v.id, items: [{ venta_item_id: v.items[0].id, cantidad: 1 }], medio: 'debito', motivo: 'x' }).total);
+  }
+  assert.strictEqual(ops.reduce((s, x) => s + x, 0), 899);
+  // Efectivo: la caja tiene 0, no puede devolver efectivo.
+  const v2 = bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 1 }], medio_pago: 'debito' });
+  assert.throws(() => bd.devolver({ venta_id: v2.id, items: [{ venta_item_id: v2.items[0].id, cantidad: 1 }], medio: 'efectivo', motivo: 'x' }), /no alcanza/);
+});
+
+test('IVA: los totales muestran neto e IVA según la tasa configurada', async () => {
+  const { bd } = await nueva();
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Bebida', precio: 1190, stock: 10 });
+  const caja = bd.abrirCaja(0);
+  bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 10 }], medio_pago: 'debito' });
+  assert.deepStrictEqual(bd.resumenCaja(caja.id).iva, { tasa: 19, neto: 10000, iva: 1900 });
+  const hoy = new Date().toISOString().slice(0, 10);
+  const dia = bd.ventasDelDia(require('../src/db').ahora().slice(0, 10));
+  assert.strictEqual(dia.iva.iva, 1900);
+  assert.throws(() => bd.guardarConfig({ tasa_iva: '-1' }), /IVA/);
+  void hoy;
+});
+
+test('auditoría: precios, anulaciones, devoluciones, caja y usuarios quedan registrados con el usuario', async () => {
+  const { bd } = await nueva();
+  const admin = bd.crearPrimerAdmin({ nombre: 'Ana', pin: '1234' });
+  bd.usuarioActual = admin.id;
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Pan', precio: 1000, stock: 10 });
+  bd.guardarProducto({ ...p, precio: 1100 });
+  bd.abrirCaja(5000, admin.id);
+  const v = bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 1 }], medio_pago: 'efectivo', pago_con: 1100, usuario_id: admin.id });
+  bd.anularVenta(v.id, 'error de digitación', admin.id);
+  bd.guardarUsuario({ nombre: 'Beto', rol: 'cajero', pin: '5555' });
+  bd.cerrarCaja({ efectivo_contado: 5000, usuario_id: admin.id });
+  const log = bd.reporteAuditoria('2000-01-01', '2999-12-31');
+  const acciones = log.map((x) => x.accion);
+  for (const a of ['Producto creado', 'Producto modificado', 'Caja abierta', 'Venta anulada', 'Usuario creado', 'Caja cerrada']) {
+    assert.ok(acciones.includes(a), `falta ${a}`);
+  }
+  assert.match(log.find((x) => x.accion === 'Producto modificado').detalle, /precio 1000 -> 1100/);
+  // Todo lo que se hizo después de ingresar queda a nombre de Ana (la creación de Ana fue antes de ingresar).
+  assert.ok(log.filter((x) => !x.detalle.startsWith('"Ana"')).every((x) => x.usuario === 'Ana'));
+  assert.match(log.find((x) => x.accion === 'Caja cerrada').detalle, /diferencia 0/);
+});
+
+test('revisión de integridad: detecta y repara un stock total que no cuadra con las bodegas', async () => {
+  const { bd } = await nueva();
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Pan', precio: 1000, stock: 7 });
+  assert.strictEqual(bd.verificarIntegridad().ok, true);
+  bd.ejecutar('UPDATE productos SET stock = 99 WHERE id = ?', [p.id]);
+  const r = bd.verificarIntegridad();
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.problemas[0].tipo, 'stock');
+  const rep = bd.repararIntegridad();
+  assert.strictEqual(rep.reparados, 1);
+  assert.strictEqual(rep.ok, true);
+  assert.strictEqual(bd.productoPorId(p.id).stock, 7);
+});
+
+test('recepción de compra rechaza cantidades o costos negativos', async () => {
+  const { bd } = await nueva();
+  const pv = bd.guardarProveedor({ nombre: 'Prov' });
+  const p = bd.guardarProducto({ nombre: 'Leche', precio: 1100, costo: 700 });
+  const o = bd.crearOrden({ proveedor_id: pv.id, items: [{ producto_id: p.id, cantidad: 5 }] });
+  assert.throws(() => bd.recibirOrden({ oc_id: o.id, items: [{ producto_id: p.id, cantidad: 2, costo: -5 }] }), /negativo/);
+  assert.strictEqual(bd.productoPorId(p.id).stock, 0, 'no quedó nada a medias');
+});
+
+// ---------- lista de compras automática y resumen diario (2.2) ----------
+
+test('pedidos automáticos: una orden por proveedor, sin repetir lo ya pedido, y aviso de productos sin proveedor', async () => {
+  const { bd } = await nueva();
+  const bebidas = bd.guardarProveedor({ nombre: 'Bebidas SA', telefono: '+56911112222' });
+  const pan = bd.guardarProveedor({ nombre: 'Panadería' });
+  const coca = bd.guardarProducto({ nombre: 'COCA COLA 1.5L', precio: 2190, costo: 1500, stock: 2, stock_minimo: 6, stock_maximo: 24, proveedor_id: bebidas.id });
+  const agua = bd.guardarProducto({ nombre: 'VITAL 1.5L', precio: 1300, costo: 930, stock: 0, stock_minimo: 4, proveedor_id: bebidas.id });
+  const hall = bd.guardarProducto({ nombre: 'HALLULLA', precio: 2990, costo: 1700, unidad: 'kg', stock: 1.5, stock_minimo: 5, proveedor_id: pan.id });
+  const sin = bd.guardarProducto({ nombre: 'HIELO', precio: 1500, costo: 700, stock: 0, stock_minimo: 3 });
+  bd.guardarProducto({ nombre: 'TIENE STOCK', precio: 100, stock: 50, stock_minimo: 3, proveedor_id: bebidas.id });
+
+  const r = bd.crearPedidosAutomaticos({});
+  assert.strictEqual(r.ordenes.length, 2);
+  const ocBebidas = r.ordenes.find((o) => o.proveedor === 'Bebidas SA');
+  assert.deepStrictEqual(ocBebidas.items.map((i) => [i.producto_id, i.cantidad]).sort(), [[coca.id, 22], [agua.id, 8]].sort());
+  assert.strictEqual(r.ordenes.find((o) => o.proveedor === 'Panadería').items[0].cantidad, 8.5);
+  assert.deepStrictEqual(r.sinProveedor.map((p) => p.id), [sin.id]);
+  void hall;
+
+  // Lo pedido no se vuelve a pedir mientras no llegue.
+  const otra = bd.crearPedidosAutomaticos({});
+  assert.strictEqual(otra.ordenes.length, 0);
+  // Llega la mitad de la Coca-Cola: sigue pedida la otra mitad, no se repite.
+  bd.recibirOrden({ oc_id: ocBebidas.id, items: [{ producto_id: coca.id, cantidad: 11 }] });
+  assert.strictEqual(bd.crearPedidosAutomaticos({}).ordenes.length, 0);
+
+  const texto = bd.textoOrden(ocBebidas.id);
+  assert.match(texto, /orden N° \d+/);
+  assert.match(texto, /COCA COLA 1.5L: 11 un/);
+  assert.match(texto, /VITAL 1.5L: 8 un/);
+  assert.ok(bd.reporteAuditoria('2000-01-01', '2999-12-31', 'Pedidos automáticos').length >= 1);
+});
+
+test('el proveedor habitual del producto manda sobre el último que lo vendió', async () => {
+  const { bd } = await nueva();
+  const a = bd.guardarProveedor({ nombre: 'A' });
+  const b = bd.guardarProveedor({ nombre: 'B' });
+  const p = bd.guardarProducto({ nombre: 'X', precio: 100, costo: 50, stock: 0, stock_minimo: 2 });
+  const o = bd.crearOrden({ proveedor_id: a.id, items: [{ producto_id: p.id, cantidad: 1 }] });
+  bd.recibirOrden({ oc_id: o.id, items: [{ producto_id: p.id, cantidad: 1 }] });
+  assert.strictEqual(bd.sugeridoPorProveedor()[0].proveedor, 'A');
+  bd.guardarProducto({ ...bd.productoPorId(p.id), proveedor_id: b.id });
+  assert.strictEqual(bd.sugeridoPorProveedor()[0].proveedor, 'B');
+  assert.throws(() => bd.guardarProducto({ nombre: 'Y', precio: 1, proveedor_id: 999 }), /Proveedor no encontrado/);
+});
+
+test('resumen diario al cerrar la caja: ventas, medios, cierre y lo que falta reponer', async () => {
+  const { bd } = await nueva();
+  const pv = bd.guardarProveedor({ nombre: 'Bebidas SA' });
+  const p = bd.guardarProducto({ nombre: 'COCA COLA 1.5L', precio: 2190, costo: 1500, stock: 7, stock_minimo: 6, proveedor_id: pv.id });
+  bd.guardarConfig({ nombre_negocio: 'Minimarket Luz' });
+  const caja = bd.abrirCaja(10000);
+  bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 2 }], medio_pago: 'efectivo', pago_con: 5000 });
+  bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 1 }], medio_pago: 'debito' });
+  bd.cerrarCaja({ efectivo_contado: 14380 });
+  const r = bd.resumenDiario(caja.id);
+  assert.match(r.asunto, /Minimarket Luz: resumen del .* \$6\.570/);
+  assert.match(r.texto, /Venta neta: \$6\.570 en 2 ventas/);
+  assert.match(r.texto, /Efectivo: \$4\.380 \(1\)/);
+  assert.match(r.texto, /Débito: \$2\.190 \(1\)/);
+  assert.match(r.texto, /Caja N° \d+ .*diferencia \$0/);
+  assert.match(r.texto, /Falta reponer:\n  Bebidas SA:\n    - COCA COLA 1.5L: quedan 4, pedir 8/);
+  assert.strictEqual(r.porReponer, 1);
 });

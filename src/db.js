@@ -236,6 +236,14 @@ CREATE TABLE IF NOT EXISTS recepciones (
   referencia TEXT DEFAULT '',
   usuario_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS auditoria (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fecha TEXT NOT NULL,
+  usuario_id INTEGER,
+  accion TEXT NOT NULL,
+  detalle TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_auditoria_fecha ON auditoria(fecha);
 CREATE TABLE IF NOT EXISTS usuarios (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -267,6 +275,8 @@ const COLUMNAS_NUEVAS = [
   ['venta_items', 'descuento', 'INTEGER NOT NULL DEFAULT 0'],
   ['venta_items', 'promocion', "TEXT NOT NULL DEFAULT ''"],
   ['venta_items', 'costo', 'INTEGER'],
+  ['movimientos', 'costo', 'INTEGER'],
+  ['productos', 'proveedor_id', 'INTEGER'],
 ];
 
 const UNIDADES = ['un', 'kg', 'lt', 'mt'];
@@ -306,6 +316,21 @@ const CONFIG_INICIAL = {
   descuento_max_cajero: '10',
   respaldo_cada_minutos: '30',
   carpeta_respaldo_extra: '',
+  // 1 = se puede vender aunque el sistema diga que no hay stock (el conteo puede estar atrasado).
+  permitir_stock_negativo: '1',
+  // promedio = costo promedio ponderado (lo habitual en Chile). ultimo = costo de la última compra.
+  metodo_costo: 'promedio',
+  // Los precios incluyen IVA; los reportes muestran el neto y el IVA con esta tasa.
+  tasa_iva: '19',
+  // Resumen diario al cerrar la caja.
+  enviar_resumen_correo: '0',
+  correo_destino: '',
+  smtp_servidor: '',
+  smtp_puerto: '465',
+  smtp_usuario: '',
+  smtp_clave_cifrada: '',
+  whatsapp_resumen: '',
+  abrir_whatsapp_al_cerrar: '0',
 };
 
 // "vale": vale de cambio por una devolución. "cuenta": fiado a la cuenta corriente del cliente.
@@ -401,27 +426,150 @@ function numeroCSV(valor) {
   return n;
 }
 
+// Error de datos dañados: el programa ofrece recuperar el último respaldo.
+class DatosDanados extends Error {
+  constructor(mensaje) {
+    super(mensaje);
+    this.code = 'DANADA';
+  }
+}
+
+// Espera sin ocupar el procesador (para reintentar cuando Windows o el antivirus bloquean un archivo).
+function pausa(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Reemplaza un archivo por otro. En Windows el antivirus o OneDrive pueden tenerlo tomado
+// un instante: se reintenta varias veces antes de rendirse.
+function reemplazar(origen, destino) {
+  let ultimo;
+  for (let i = 0; i < 8; i++) {
+    try {
+      fs.renameSync(origen, destino);
+      return;
+    } catch (e) {
+      ultimo = e;
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      pausa(60 * (i + 1));
+    }
+  }
+  throw ultimo;
+}
+
+let _SQL = null;
+async function motorSQL() {
+  if (!_SQL) {
+    _SQL = await initSqlJs({ locateFile: (f) => path.join(path.dirname(require.resolve('sql.js')), f) });
+  }
+  return _SQL;
+}
+
+// Abre un archivo SQLite y revisa que no esté dañado. Lanza DatosDanados si no sirve.
+function abrirArchivo(SQL, archivo) {
+  let db;
+  try {
+    db = new SQL.Database(fs.readFileSync(archivo));
+    const r = db.exec('PRAGMA quick_check');
+    const estado = r.length ? r[0].values.map((v) => v[0]).join('; ') : 'sin respuesta';
+    if (estado !== 'ok') throw new Error(estado);
+    return db;
+  } catch (e) {
+    if (db) db.close();
+    throw new DatosDanados(`El archivo de datos ${path.basename(archivo)} está dañado (${e.message})`);
+  }
+}
+
+// ---------- bloqueo: un solo computador a la vez con el mismo archivo ----------
+// Si la carpeta de datos está en una red compartida u OneDrive, dos cajas podrían abrir el mismo
+// archivo y pisarse los datos. El bloqueo lo impide. Se renueva cada minuto; si no se renovó en
+// 5 minutos (el programa se cortó), se considera abandonado.
+const BLOQUEO_VENCE_MS = 5 * 60 * 1000;
+
+function procesoVivo(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+function tomarBloqueo(archivo, { equipo = require('os').hostname(), pid = process.pid, ahoraMs = Date.now() } = {}) {
+  const lock = archivo + '.lock';
+  if (fs.existsSync(lock)) {
+    let otro = null;
+    try {
+      otro = JSON.parse(fs.readFileSync(lock, 'utf8'));
+    } catch {
+      otro = null;
+    }
+    const mismoProceso = otro && otro.equipo === equipo && otro.pid === pid;
+    const abandonado =
+      !otro ||
+      ahoraMs - Number(otro.latido || 0) > BLOQUEO_VENCE_MS ||
+      (otro.equipo === equipo && !procesoVivo(otro.pid));
+    if (!mismoProceso && !abandonado) {
+      const e = new Error(
+        `Los datos de CajaLuz ya están abiertos en el computador "${otro.equipo}". ` +
+          'Cierre CajaLuz allá antes de abrirlo aquí (si ese equipo se apagó de golpe, espere 5 minutos).'
+      );
+      e.code = 'BLOQUEADO';
+      throw e;
+    }
+  }
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, JSON.stringify({ equipo, pid, desde: new Date(ahoraMs).toISOString(), latido: ahoraMs }));
+  return {
+    renovar(ms = Date.now()) {
+      try {
+        fs.writeFileSync(lock, JSON.stringify({ equipo, pid, desde: new Date(ahoraMs).toISOString(), latido: ms }));
+      } catch {
+        /* se reintenta en el próximo latido */
+      }
+    },
+    soltar() {
+      try {
+        const actual = JSON.parse(fs.readFileSync(lock, 'utf8'));
+        if (actual.equipo === equipo && actual.pid === pid) fs.unlinkSync(lock);
+      } catch {
+        /* ya no estaba */
+      }
+    },
+  };
+}
+
 class BaseDatos {
   static async abrir(archivo) {
-    const SQL = await initSqlJs({
-      locateFile: (f) => path.join(path.dirname(require.resolve('sql.js')), f),
-    });
+    const SQL = await motorSQL();
+    const tmp = archivo + '.tmp';
+    // Si el programa se cortó justo al guardar por primera vez, puede quedar solo el temporal.
+    if (!fs.existsSync(archivo) && fs.existsSync(tmp)) {
+      try {
+        abrirArchivo(SQL, tmp).close();
+        reemplazar(tmp, archivo);
+      } catch {
+        /* el temporal está incompleto: se ignora */
+      }
+    }
     const existe = fs.existsSync(archivo);
-    const db = existe ? new SQL.Database(fs.readFileSync(archivo)) : new SQL.Database();
+    const db = existe ? abrirArchivo(SQL, archivo) : new SQL.Database();
     const bd = new BaseDatos(db, archivo);
-    bd._iniciar();
+    try {
+      bd._iniciar();
+    } catch (e) {
+      db.close();
+      throw new DatosDanados(`No se pudo preparar el archivo de datos (${e.message})`);
+    }
     if (!existe) bd.guardar();
     return bd;
   }
 
   // Revisa que un archivo sea un respaldo de CajaLuz antes de restaurarlo, sin modificarlo.
   static async revisarRespaldo(archivo) {
-    const SQL = await initSqlJs({
-      locateFile: (f) => path.join(path.dirname(require.resolve('sql.js')), f),
-    });
+    const SQL = await motorSQL();
     let db;
     try {
-      db = new SQL.Database(fs.readFileSync(archivo));
+      db = abrirArchivo(SQL, archivo);
       const tablas = db.exec("SELECT name FROM sqlite_master WHERE type = 'table'");
       const nombres = new Set(tablas.length ? tablas[0].values.map((v) => v[0]) : []);
       if (!['productos', 'ventas', 'config'].every((t) => nombres.has(t))) throw new Error('falta información');
@@ -444,6 +592,12 @@ class BaseDatos {
   constructor(db, archivo) {
     this.db = db;
     this.archivo = archivo;
+    // Usuario que está usando el programa: queda en la auditoría de lo que hace.
+    this.usuarioActual = null;
+    // Si no se pudo escribir en disco, los datos siguen en memoria y se reintenta.
+    this.pendienteGuardar = false;
+    this.errorGuardado = '';
+    this._enTransaccion = false;
   }
 
   _iniciar() {
@@ -472,12 +626,41 @@ class BaseDatos {
     }
   }
 
-  // Guarda en disco de forma segura: primero a un archivo temporal y luego lo reemplaza.
+  // Guarda en disco de forma segura: escribe un temporal, lo fuerza al disco y luego reemplaza el archivo.
+  // Así un corte de luz deja el archivo anterior o el nuevo, nunca uno a medias.
   guardar() {
     fs.mkdirSync(path.dirname(this.archivo), { recursive: true });
     const tmp = this.archivo + '.tmp';
-    fs.writeFileSync(tmp, Buffer.from(this.db.export()));
-    fs.renameSync(tmp, this.archivo);
+    const datos = Buffer.from(this.db.export());
+    // sql.js reabre la base al exportar y se pierden los PRAGMA: se vuelve a activar el control de relaciones.
+    this.db.run('PRAGMA foreign_keys = ON;');
+    const fd = fs.openSync(tmp, 'w');
+    try {
+      fs.writeSync(fd, datos);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    reemplazar(tmp, this.archivo);
+    this.pendienteGuardar = false;
+    this.errorGuardado = '';
+  }
+
+  // Después de un cambio confirmado: si el disco falla, NO se informa la operación como fallida
+  // (la venta sí quedó hecha y repetirla la duplicaría); se avisa y se reintenta más tarde.
+  _guardarTrasCambio() {
+    try {
+      this.guardar();
+    } catch (e) {
+      this.pendienteGuardar = true;
+      this.errorGuardado = e.message;
+    }
+  }
+
+  // Reintenta guardar si quedó pendiente. Devuelve el estado para mostrarlo en pantalla.
+  estadoGuardado() {
+    if (this.pendienteGuardar) this._guardarTrasCambio();
+    return { pendiente: this.pendienteGuardar, error: this.errorGuardado };
   }
 
   cerrar() {
@@ -511,17 +694,109 @@ class BaseDatos {
   }
 
   // Ejecuta varias operaciones como una sola: o se guardan todas o ninguna.
+  // Si se llama dentro de otra transacción, forma parte de ella.
   transaccion(fn) {
+    if (this._enTransaccion) return fn();
+    this._enTransaccion = true;
     this.db.run('BEGIN');
+    let r;
     try {
-      const r = fn();
+      r = fn();
       this.db.run('COMMIT');
-      this.guardar();
-      return r;
     } catch (e) {
-      this.db.run('ROLLBACK');
+      try {
+        this.db.run('ROLLBACK');
+      } catch {
+        /* SQLite ya la deshizo */
+      }
       throw e;
+    } finally {
+      this._enTransaccion = false;
     }
+    this._guardarTrasCambio();
+    return r;
+  }
+
+  // ---------- auditoría ----------
+  // Deja constancia de quién hizo qué: cambios de precio, anulaciones, devoluciones, cierres, usuarios...
+  auditar(accion, detalle = '', usuarioId = null) {
+    this.ejecutar('INSERT INTO auditoria (fecha, usuario_id, accion, detalle) VALUES (?, ?, ?, ?)', [
+      ahora(),
+      usuarioId || this.usuarioActual || null,
+      String(accion),
+      typeof detalle === 'string' ? detalle : JSON.stringify(detalle),
+    ]);
+  }
+
+  // Para registrar algo fuera de otra operación (por ejemplo, un ingreso al programa).
+  registrarAuditoria(accion, detalle = '', usuarioId = null) {
+    this.transaccion(() => this.auditar(accion, detalle, usuarioId));
+  }
+
+  reporteAuditoria(desde, hasta, texto = '') {
+    const [a, b] = this._rango(desde, hasta);
+    const t = String(texto || '').trim();
+    const like = `%${t.replace(/[%_]/g, (c) => '\\' + c)}%`;
+    return this.todos(
+      `SELECT x.*, u.nombre AS usuario FROM auditoria x LEFT JOIN usuarios u ON u.id = x.usuario_id
+       WHERE x.fecha BETWEEN ? AND ? ${t ? "AND (x.accion LIKE ? ESCAPE '\\' OR x.detalle LIKE ? ESCAPE '\\')" : ''}
+       ORDER BY x.id DESC LIMIT 2000`,
+      t ? [a, b, like, like] : [a, b]
+    );
+  }
+
+  // ---------- revisión de integridad ----------
+  // Busca datos que no cuadran. No cambia nada.
+  verificarIntegridad() {
+    const problemas = [];
+    for (const f of this.todos(
+      `SELECT p.id, p.nombre, p.stock, COALESCE(SUM(s.cantidad), 0) AS bodegas FROM productos p
+       LEFT JOIN stock_bodega s ON s.producto_id = p.id GROUP BY p.id
+       HAVING ABS(p.stock - COALESCE(SUM(s.cantidad), 0)) > 0.0005`
+    )) {
+      problemas.push({ tipo: 'stock', reparable: true, detalle: `"${f.nombre}": stock total ${f.stock}, suma de bodegas ${f.bodegas}`, id: f.id });
+    }
+    for (const f of this.todos(
+      `SELECT v.id, v.total, (SELECT COALESCE(SUM(monto), 0) FROM venta_pagos p WHERE p.venta_id = v.id) AS pagado
+       FROM ventas v WHERE pagado <> v.total`
+    )) {
+      problemas.push({ tipo: 'pagos', reparable: false, detalle: `Venta N° ${f.id}: total ${f.total}, pagos ${f.pagado}`, id: f.id });
+    }
+    for (const f of this.todos(
+      `SELECT v.id, v.total, v.descuento, (SELECT COALESCE(SUM(subtotal), 0) FROM venta_items i WHERE i.venta_id = v.id) AS items
+       FROM ventas v WHERE v.subtotal IS NOT NULL AND items - COALESCE(v.descuento, 0) <> v.total`
+    )) {
+      problemas.push({ tipo: 'venta', reparable: false, detalle: `Venta N° ${f.id}: productos ${f.items} - descuento ${f.descuento} no da ${f.total}`, id: f.id });
+    }
+    for (const f of this.todos('SELECT codigo, monto, saldo FROM vales WHERE saldo < 0 OR saldo > monto')) {
+      problemas.push({ tipo: 'vale', reparable: false, detalle: `Vale ${f.codigo}: saldo ${f.saldo} de ${f.monto}` });
+    }
+    const abiertas = this.uno('SELECT COUNT(*) AS n FROM cajas WHERE cierre IS NULL').n;
+    if (abiertas > 1) problemas.push({ tipo: 'caja', reparable: false, detalle: `Hay ${abiertas} cajas abiertas a la vez` });
+    const rotas = this.todos('PRAGMA foreign_key_check');
+    if (rotas.length) {
+      problemas.push({ tipo: 'relaciones', reparable: false, detalle: `${rotas.length} registros apuntan a datos que no existen (tabla ${rotas[0].table})` });
+    }
+    return { ok: problemas.length === 0, problemas, revisado: ahora() };
+  }
+
+  // Corrige lo que se puede corregir sin inventar datos: el stock total de cada producto
+  // pasa a ser la suma de sus bodegas (que es donde se registra cada movimiento).
+  repararIntegridad() {
+    const antes = this.verificarIntegridad();
+    const stock = antes.problemas.filter((p) => p.tipo === 'stock');
+    if (stock.length) {
+      this.transaccion(() => {
+        for (const p of stock) {
+          this.ejecutar(
+            'UPDATE productos SET stock = (SELECT ROUND(COALESCE(SUM(cantidad), 0), 3) FROM stock_bodega WHERE producto_id = ?) WHERE id = ?',
+            [p.id, p.id]
+          );
+        }
+        this.auditar('Reparación de datos', `Stock total recalculado en ${stock.length} productos`);
+      });
+    }
+    return { reparados: stock.length, ...this.verificarIntegridad() };
   }
 
   // ---------- configuración ----------
@@ -532,11 +807,28 @@ class BaseDatos {
   }
 
   guardarConfig(valores) {
+    const v = valores || {};
+    if ('permitir_stock_negativo' in v && !['0', '1'].includes(String(v.permitir_stock_negativo))) throw new Error('Opción de stock negativo no válida');
+    if ('metodo_costo' in v && !['promedio', 'ultimo'].includes(String(v.metodo_costo))) throw new Error('Método de costo no válido');
+    if ('tasa_iva' in v) {
+      const t = Number(v.tasa_iva);
+      if (!Number.isFinite(t) || t < 0 || t > 50) throw new Error('La tasa de IVA debe estar entre 0 y 50');
+    }
+    if ('descuento_max_cajero' in v) {
+      const t = Number(v.descuento_max_cajero);
+      if (!Number.isFinite(t) || t < 0 || t > 100) throw new Error('El descuento máximo debe estar entre 0 y 100');
+    }
+    const antes = this.obtenerConfig();
     return this.transaccion(() => {
-      for (const [clave, valor] of Object.entries(valores)) {
+      const cambiadas = [];
+      for (const [clave, valor] of Object.entries(v)) {
         if (!(clave in CONFIG_INICIAL)) throw new Error(`Opción desconocida: ${clave}`);
+        if (String(antes[clave] ?? '') !== String(valor ?? '')) {
+          cambiadas.push(clave.includes('clave') ? `${clave}: cambiada` : `${clave}: ${antes[clave] ?? ''} -> ${valor ?? ''}`);
+        }
         this.ejecutar('INSERT OR REPLACE INTO config (clave, valor) VALUES (?, ?)', [clave, String(valor ?? '')]);
       }
+      if (cambiadas.length) this.auditar('Configuración', cambiadas.join('; '));
       return this.obtenerConfig();
     });
   }
@@ -582,6 +874,9 @@ class BaseDatos {
     const unidad = dato('unidad', 'un') || 'un';
     if (!UNIDADES.includes(unidad)) throw new Error('Unidad no válida');
     const vence = dato('vence', null) ? String(dato('vence', null)) : null;
+    const provDato = dato('proveedor_id', null);
+    const proveedorId = provDato ? Number(provDato) : null;
+    if (proveedorId && !this.uno('SELECT id FROM proveedores WHERE id = ?', [proveedorId])) throw new Error('Proveedor no encontrado');
     if (vence && !/^\d{4}-\d{2}-\d{2}$/.test(vence)) throw new Error('Fecha de vencimiento no válida');
     const activo = datos.activo === undefined ? 1 : datos.activo ? 1 : 0;
     const id = datos.id ? Number(datos.id) : null;
@@ -591,23 +886,32 @@ class BaseDatos {
       if (otro && otro.id !== id) throw new Error(`El código ${codigo} ya lo usa "${otro.nombre}"`);
     }
 
+    if (id && !this.productoPorId(id)) throw new Error('Producto no encontrado');
     return this.transaccion(() => {
       if (id) {
+        const antes = this.productoPorId(id);
+        const cambios = [];
+        if (antes.precio !== precio) cambios.push(`precio ${antes.precio} -> ${precio}`);
+        if (antes.costo !== costo) cambios.push(`costo ${antes.costo} -> ${costo}`);
+        if (antes.activo !== activo) cambios.push(activo ? 'activado' : 'desactivado');
+        if ((antes.codigo || '') !== (codigo || '')) cambios.push(`código ${antes.codigo || '(sin)'} -> ${codigo || '(sin)'}`);
+        if (cambios.length) this.auditar('Producto modificado', `"${nombreCompleto(antes)}": ${cambios.join(', ')}`);
         this.ejecutar(
           `UPDATE productos SET codigo=?, nombre=?, categoria=?, precio=?, costo=?, stock_minimo=?, activo=?,
-             variante=?, unidad=?, stock_maximo=?, vence=? WHERE id=?`,
-          [codigo, nombre, categoria, precio, costo, stockMinimo, activo, variante, unidad, stockMaximo, vence, id]
+             variante=?, unidad=?, stock_maximo=?, vence=?, proveedor_id=? WHERE id=?`,
+          [codigo, nombre, categoria, precio, costo, stockMinimo, activo, variante, unidad, stockMaximo, vence, proveedorId, id]
         );
         return this.productoPorId(id);
       }
       const stockInicial = numero(datos.stock ?? 0, 'Stock inicial');
       this.ejecutar(
         `INSERT INTO productos (codigo, nombre, categoria, precio, costo, stock, stock_minimo, activo, creado,
-                                variante, unidad, stock_maximo, vence)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
-        [codigo, nombre, categoria, precio, costo, stockMinimo, activo, ahora(), variante, unidad, stockMaximo, vence]
+                                variante, unidad, stock_maximo, vence, proveedor_id)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [codigo, nombre, categoria, precio, costo, stockMinimo, activo, ahora(), variante, unidad, stockMaximo, vence, proveedorId]
       );
       const nuevoId = this.ultimoId();
+      this.auditar('Producto creado', `"${nombre}${variante ? ' ' + variante : ''}" a ${precio}`);
       if (stockInicial !== 0) {
         this._mover(nuevoId, 'inicial', stockInicial, '', 'Stock inicial', { bodegaId: datos.bodega_id, usuarioId: datos.usuario_id });
       }
@@ -679,7 +983,7 @@ class BaseDatos {
   // Cambia el stock de una bodega (por defecto la de venta), recalcula el total del producto
   // y deja el registro en movimientos. Debe llamarse dentro de una transacción.
   _mover(productoId, tipo, cantidad, referencia = '', nota = '', { bodegaId = null, usuarioId = null } = {}) {
-    const p = this.uno('SELECT stock FROM productos WHERE id = ?', [productoId]);
+    const p = this.uno('SELECT stock, costo FROM productos WHERE id = ?', [productoId]);
     if (!p) throw new Error('Producto no encontrado');
     const bodega = this._bodega(bodegaId);
     const enBodega = Math.round((this.stockEnBodega(productoId, bodega.id) + cantidad) * 1000) / 1000;
@@ -691,11 +995,37 @@ class BaseDatos {
     const nuevo = Math.round((p.stock + cantidad) * 1000) / 1000;
     this.ejecutar('UPDATE productos SET stock = ? WHERE id = ?', [nuevo, productoId]);
     this.ejecutar(
-      `INSERT INTO movimientos (fecha, producto_id, tipo, cantidad, stock_resultante, referencia, nota, bodega_id, usuario_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [ahora(), productoId, tipo, cantidad, nuevo, referencia, nota, bodega.id, usuarioId]
+      `INSERT INTO movimientos (fecha, producto_id, tipo, cantidad, stock_resultante, referencia, nota, bodega_id, usuario_id, costo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [ahora(), productoId, tipo, cantidad, nuevo, referencia, nota, bodega.id, usuarioId || this.usuarioActual, p.costo]
     );
     return enBodega;
+  }
+
+  // Costo del producto al recibir mercadería. Debe llamarse ANTES de sumar el stock.
+  // Promedio ponderado: (stock actual x costo actual + cantidad que llega x costo nuevo) / total.
+  _costoAlRecibir(productoId, cantidad, costoNuevo) {
+    const p = this.productoPorId(productoId);
+    if (!p) throw new Error('Producto no encontrado');
+    const nuevo = entero(costoNuevo, 'Costo');
+    if (nuevo < 0) throw new Error('El costo no puede ser negativo');
+    let costo = nuevo;
+    if (this.obtenerConfig().metodo_costo !== 'ultimo') {
+      const previo = Math.max(p.stock, 0);
+      if (previo > 0 && p.costo > 0 && cantidad > 0) costo = Math.round((previo * p.costo + cantidad * nuevo) / (previo + cantidad));
+    }
+    if (costo !== p.costo) {
+      this.ejecutar('UPDATE productos SET costo = ? WHERE id = ?', [costo, productoId]);
+      this.auditar('Costo actualizado', `"${nombreCompleto(p)}": ${p.costo} -> ${costo} (llegó a ${nuevo})`);
+    }
+    return costo;
+  }
+
+  // ¿Se puede sacar esta cantidad de la bodega? Según la configuración, el stock puede quedar negativo.
+  _revisarStock(productoId, cantidad, bodegaId, nombre) {
+    if (this.obtenerConfig().permitir_stock_negativo !== '0') return;
+    const hay = this.stockEnBodega(productoId, bodegaId);
+    if (hay + 1e-9 < cantidad) throw new Error(`No hay stock suficiente de "${nombre}" (quedan ${Math.max(hay, 0)})`);
   }
 
   // Entrada de mercadería: suma stock en la bodega elegida. Opcionalmente actualiza el costo.
@@ -705,13 +1035,11 @@ class BaseDatos {
       for (const it of items) {
         const cantidad = numero(it.cantidad, 'Cantidad');
         if (cantidad <= 0) throw new Error('La cantidad de una entrada debe ser mayor que cero');
+        if (it.costo !== undefined && it.costo !== '' && it.costo !== null) this._costoAlRecibir(it.producto_id, cantidad, it.costo);
         this._mover(it.producto_id, 'entrada', cantidad, String(referencia).trim(), nota, {
           bodegaId: bodega_id,
           usuarioId: usuario_id,
         });
-        if (it.costo !== undefined && it.costo !== '' && it.costo !== null) {
-          this.ejecutar('UPDATE productos SET costo = ? WHERE id = ?', [entero(it.costo, 'Costo'), it.producto_id]);
-        }
         if (it.vence) {
           // Si llega un lote que vence antes, se guarda esa fecha como la próxima.
           this.ejecutar('UPDATE productos SET vence = ? WHERE id = ? AND (vence IS NULL OR vence > ?)', [
@@ -779,7 +1107,9 @@ class BaseDatos {
     if (c <= 0) throw new Error('La cantidad debe ser mayor que cero');
     if (!MOTIVOS_MERMA.includes(motivo)) throw new Error('Motivo de merma no válido');
     return this.transaccion(() => {
-      if (!this.productoPorId(producto_id)) throw new Error('Producto no encontrado');
+      const p = this.productoPorId(producto_id);
+      if (!p) throw new Error('Producto no encontrado');
+      this._revisarStock(p.id, c, this._bodega(bodega_id).id, nombreCompleto(p));
       this._mover(producto_id, 'merma', -c, motivo, nota, { bodegaId: bodega_id, usuarioId: usuario_id });
       return this.productoPorId(producto_id);
     });
@@ -870,6 +1200,7 @@ class BaseDatos {
         this.ejecutar('UPDATE toma_items SET ajuste = ? WHERE toma_id = ? AND producto_id = ?', [ajuste, id, it.producto_id]);
       }
       this.ejecutar("UPDATE tomas SET estado = 'cerrada', cierre = ? WHERE id = ?", [ahora(), id]);
+      this.auditar('Toma de inventario cerrada', `I-${id}`, usuario_id);
     });
     return this.obtenerToma(id);
   }
@@ -973,6 +1304,7 @@ class BaseDatos {
         resultado.errores.push(`Línea ${linea}: ${e.message}`);
       }
     }
+    this.registrarAuditoria('Importación de productos', `${resultado.creados} creados, ${resultado.actualizados} actualizados, ${resultado.errores.length} con error`);
     return resultado;
   }
 
@@ -991,7 +1323,9 @@ class BaseDatos {
         monto,
         usuarioId,
       ]);
-      return this.uno('SELECT * FROM cajas WHERE id = ?', [this.ultimoId()]);
+      const id = this.ultimoId();
+      this.auditar('Caja abierta', `Caja N° ${id} con ${monto} de sencillo`, usuarioId);
+      return this.uno('SELECT * FROM cajas WHERE id = ?', [id]);
     });
   }
 
@@ -1013,7 +1347,9 @@ class BaseDatos {
         mot,
         usuario_id,
       ]);
-      return this.uno('SELECT * FROM caja_movimientos WHERE id = ?', [this.ultimoId()]);
+      const id = this.ultimoId();
+      this.auditar(tipo === 'ingreso' ? 'Ingreso de dinero a caja' : 'Retiro de dinero de caja', `${m}: ${mot}`, usuario_id);
+      return this.uno('SELECT * FROM caja_movimientos WHERE id = ?', [id]);
     });
   }
 
@@ -1093,6 +1429,7 @@ class BaseDatos {
       abonos,
       abonosEfectivo,
       efectivoEsperado,
+      iva: this.desglosarIVA(tot.total - devoluciones.total),
       diferencia: caja.efectivo_contado === null ? null : caja.efectivo_contado - efectivoEsperado,
     };
   }
@@ -1102,7 +1439,9 @@ class BaseDatos {
     if (!caja) throw new Error('No hay una caja abierta');
     const contado = entero(efectivo_contado, 'Efectivo contado');
     if (contado < 0) throw new Error('El efectivo contado no puede ser negativo');
+    const esperado = this.resumenCaja(caja.id).efectivoEsperado;
     this.transaccion(() => {
+      this.auditar('Caja cerrada', `Caja N° ${caja.id}: esperado ${esperado}, contado ${contado}, diferencia ${contado - esperado}`, usuario_id);
       this.ejecutar('UPDATE cajas SET cierre = ?, efectivo_contado = ?, notas = ?, usuario_cierre = ? WHERE id = ?', [
         ahora(),
         contado,
@@ -1160,6 +1499,7 @@ class BaseDatos {
     if (inicio && fin && inicio > fin) throw new Error('La fecha de inicio es posterior a la de término');
     const activo = datos.activo === undefined ? 1 : datos.activo ? 1 : 0;
     return this.transaccion(() => {
+      this.auditar(datos.id ? 'Promoción modificada' : 'Promoción creada', `"${nombre}" (${datos.tipo})${activo ? '' : ', inactiva'}`);
       const valores = [nombre, datos.tipo, productoId, categoria, v.porcentaje, v.lleva, v.paga, v.desde_cantidad, v.precio_especial, inicio, fin, activo];
       if (datos.id) {
         this.ejecutar(
@@ -1313,23 +1653,28 @@ class BaseDatos {
       throw new Error(lista.length === 1 && efectivo ? 'El monto recibido es menor que el total' : `Faltan ${total - noEfectivo - efectivo} por pagar`);
     }
     const vuelto = noEfectivo + efectivo - total;
-    // Validaciones de vales y cuenta corriente.
-    for (const pg of lista) {
-      if (pg.medio === 'vale') {
-        const vale = this.uno('SELECT * FROM vales WHERE codigo = ?', [pg.referencia]);
-        if (!vale) throw new Error(`El vale ${pg.referencia || ''} no existe`);
-        if (vale.saldo < pg.monto) throw new Error(`El vale ${vale.codigo} tiene saldo ${vale.saldo}`);
-      }
-      if (pg.medio === 'cuenta') {
-        if (!cliente) throw new Error('Para vender a cuenta (fiado) elija el cliente');
-        const saldo = this.saldoCliente(cliente.id);
-        if (saldo + pg.monto > cliente.limite_credito) {
-          throw new Error(`${cliente.nombre} supera su límite de crédito (debe ${saldo}, límite ${cliente.limite_credito})`);
-        }
+    // Validaciones de vales y cuenta corriente. Si el mismo vale aparece dos veces, se suman.
+    const porVale = new Map();
+    for (const pg of lista.filter((x) => x.medio === 'vale')) porVale.set(pg.referencia, (porVale.get(pg.referencia) || 0) + pg.monto);
+    for (const [codigo, monto] of porVale) {
+      const vale = this.uno('SELECT * FROM vales WHERE codigo = ?', [codigo]);
+      if (!vale) throw new Error(`El vale ${codigo || ''} no existe`);
+      if (vale.saldo < monto) throw new Error(`El vale ${vale.codigo} tiene saldo ${vale.saldo}`);
+    }
+    const aCuenta = lista.filter((x) => x.medio === 'cuenta').reduce((s, x) => s + x.monto, 0);
+    if (aCuenta > 0) {
+      if (!cliente) throw new Error('Para vender a cuenta (fiado) elija el cliente');
+      const saldo = this.saldoCliente(cliente.id);
+      if (saldo + aCuenta > cliente.limite_credito) {
+        throw new Error(`${cliente.nombre} supera su límite de crédito (debe ${saldo}, límite ${cliente.limite_credito})`);
       }
     }
 
     const bodega = this.bodegaVenta();
+    // Stock: se suma lo pedido de cada producto (puede venir en varias líneas).
+    const pedido = new Map();
+    for (const l of calc._lineas) pedido.set(l.p.id, { p: l.p, cantidad: (pedido.get(l.p.id)?.cantidad || 0) + l.cantidad });
+    for (const { p, cantidad } of pedido.values()) this._revisarStock(p.id, cantidad, bodega.id, nombreCompleto(p));
     const ventaId = this.transaccion(() => {
       this.ejecutar(
         `INSERT INTO ventas (fecha, caja_id, total, medio_pago, pago_con, vuelto, usuario_id, bodega_id, subtotal, descuento,
@@ -1365,6 +1710,10 @@ class BaseDatos {
         this.ejecutar('INSERT INTO venta_pagos (venta_id, medio, monto, referencia) VALUES (?, ?, ?, ?)', [id, pg.medio, monto, pg.referencia]);
         if (pg.medio === 'vale') this.ejecutar('UPDATE vales SET saldo = saldo - ? WHERE codigo = ?', [pg.monto, pg.referencia]);
       }
+      for (const l of calc._lineas) {
+        if (l.precio !== l.p.precio) this.auditar('Precio cambiado en venta', `Venta N° ${id}: "${l.nombre}" a ${l.precio} (lista ${l.p.precio})`, usuario_id);
+      }
+      if (autoriza_id) this.auditar('Descuento autorizado', `Venta N° ${id}: ${calc.descuentoManualPct} % autorizado por ${this._nombreUsuario(autoriza_id)}`, usuario_id);
       return id;
     });
     return this.obtenerVenta(ventaId);
@@ -1390,7 +1739,7 @@ class BaseDatos {
     const venta = this.obtenerVenta(id);
     if (venta.anulada) throw new Error('La venta ya está anulada');
     const caja = this.uno('SELECT * FROM cajas WHERE id = ?', [venta.caja_id]);
-    if (caja.cierre) throw new Error('No se puede anular: la caja de esa venta ya está cerrada. Haga una devolución.');
+    if (!caja || caja.cierre) throw new Error('No se puede anular: la caja de esa venta ya está cerrada. Haga una devolución.');
     if (venta.devoluciones.length) throw new Error('La venta tiene devoluciones: no se puede anular');
     this.transaccion(() => {
       this.ejecutar('UPDATE ventas SET anulada = 1, motivo_anulacion = ?, anulada_por = ? WHERE id = ?', [
@@ -1398,6 +1747,7 @@ class BaseDatos {
         usuarioId,
         id,
       ]);
+      this.auditar('Venta anulada', `Venta N° ${id} por ${venta.total}${motivo ? `: ${motivo}` : ''}`, usuarioId);
       for (const it of venta.items) {
         if (it.producto_id) {
           // Vuelve a la bodega de donde salió (las ventas antiguas, a la bodega de venta).
@@ -1441,7 +1791,25 @@ class BaseDatos {
         return { vi, cantidad, monto, reingresa: it.reingresa === undefined ? true : !!it.reingresa };
       });
     if (!lineas.length) throw new Error('Elija qué productos se devuelven');
-    const total = lineas.reduce((s, l) => s + l.monto, 0);
+    // Si con esta devolución se devuelve todo lo que quedaba de la venta, el monto es exactamente lo que
+    // falta por devolver (los redondeos de cada línea no pueden dar más ni menos que lo pagado).
+    const yaDevuelto = venta.devoluciones.reduce((s, d) => s + d.total, 0);
+    const quedaPorDevolver = venta.total - yaDevuelto;
+    const quedan = venta.items.every((vi) => {
+      const l = lineas.find((x) => x.vi.id === vi.id);
+      return vi.cantidad - vi.devuelto - (l ? l.cantidad : 0) <= 1e-9;
+    });
+    let total = lineas.reduce((s, l) => s + l.monto, 0);
+    if (quedan || total > quedaPorDevolver) {
+      const ajuste = quedaPorDevolver - total;
+      lineas[lineas.length - 1].monto += ajuste;
+      total = quedaPorDevolver;
+    }
+    if (total < 0) throw new Error('El monto a devolver no es válido');
+    if (medio === 'efectivo') {
+      const hay = this.resumenCaja(caja.id).efectivoEsperado;
+      if (total > hay) throw new Error(`En la caja debería haber ${hay} en efectivo: no alcanza para devolver ${total}. Use otra forma de devolución.`);
+    }
     return this.transaccion(() => {
       let codigo = '';
       if (medio === 'vale') {
@@ -1454,6 +1822,7 @@ class BaseDatos {
         [ahora(), venta.id, caja.id, usuario_id, autoriza_id, total, medio, mot, codigo]
       );
       const id = this.ultimoId();
+      this.auditar('Devolución', `D-${id} de la venta N° ${venta.id}: ${total} en ${medio}. ${mot}`, usuario_id);
       for (const l of lineas) {
         this.ejecutar(
           `INSERT INTO devolucion_items (devolucion_id, venta_item_id, producto_id, nombre, cantidad, monto, reingresa)
@@ -1543,6 +1912,7 @@ class BaseDatos {
       anuladas: { cantidad: anuladas.length, total: anuladas.reduce((s, v) => s + v.total, 0) },
       devoluciones,
       totalNeto: totalVentas - devoluciones.total,
+      iva: this.desglosarIVA(totalVentas - devoluciones.total),
       productos: this._productosVendidos('v.fecha BETWEEN ? AND ?', [a, b]),
     };
   }
@@ -1572,6 +1942,9 @@ class BaseDatos {
     const campos = [nombre, rut, String(datos.telefono || ''), String(datos.email || ''), String(datos.direccion || ''), String(datos.notas || ''), limite, datos.activo === undefined ? 1 : datos.activo ? 1 : 0];
     return this.transaccion(() => {
       if (datos.id) {
+        const antes = this.uno('SELECT * FROM clientes WHERE id = ?', [Number(datos.id)]);
+        if (!antes) throw new Error('Cliente no encontrado');
+        if (antes.limite_credito !== limite) this.auditar('Límite de crédito', `"${nombre}": ${antes.limite_credito} -> ${limite}`);
         this.ejecutar('UPDATE clientes SET nombre=?, rut=?, telefono=?, email=?, direccion=?, notas=?, limite_credito=?, activo=? WHERE id=?', [...campos, Number(datos.id)]);
         return this.uno('SELECT * FROM clientes WHERE id = ?', [Number(datos.id)]);
       }
@@ -1636,7 +2009,9 @@ class BaseDatos {
         usuario_id,
         String(nota),
       ]);
-      return { id: this.ultimoId(), saldo: this.saldoCliente(c.id) };
+      const id = this.ultimoId();
+      this.auditar('Abono de cliente', `"${c.nombre}" pagó ${m} en ${medio}`, usuario_id);
+      return { id, saldo: this.saldoCliente(c.id) };
     });
   }
 
@@ -1794,13 +2169,15 @@ class BaseDatos {
         const oi = o.items.find((x) => x.producto_id === Number(it.producto_id));
         if (!oi) throw new Error('Ese producto no está en la orden');
         const cantidad = numero(it.cantidad, 'Cantidad');
-        const costo = it.costo === undefined || it.costo === '' ? oi.costo : entero(it.costo, 'Costo');
+        if (cantidad <= 0) throw new Error('Las cantidades recibidas deben ser mayores que cero');
+        const costo = it.costo === undefined || it.costo === '' || it.costo === null ? oi.costo : entero(it.costo, 'Costo');
+        if (costo < 0) throw new Error('El costo no puede ser negativo');
+        this._costoAlRecibir(oi.producto_id, cantidad, costo);
         this._mover(oi.producto_id, 'entrada', cantidad, `OC-${o.id}${referencia ? ` ${referencia}` : ''}`, `Recepción ${recId}`, {
           bodegaId: o.bodega_id,
           usuarioId: usuario_id,
         });
         this.ejecutar('UPDATE oc_items SET recibido = recibido + ?, costo = ? WHERE oc_id = ? AND producto_id = ?', [cantidad, costo, o.id, oi.producto_id]);
-        this.ejecutar('UPDATE productos SET costo = ? WHERE id = ?', [costo, oi.producto_id]);
         this._precioProveedor(o.proveedor_id, oi.producto_id, costo);
         if (it.vence) {
           this.ejecutar('UPDATE productos SET vence = ? WHERE id = ? AND (vence IS NULL OR vence > ?)', [String(it.vence), oi.producto_id, String(it.vence)]);
@@ -1821,21 +2198,123 @@ class BaseDatos {
     return this.obtenerOrden(id);
   }
 
-  // Arma órdenes de compra (una por proveedor) con el sugerido de compra.
-  // Cada producto va al último proveedor que se lo vendió; los demás quedan sin asignar.
+  // Lo que ya está pedido y no ha llegado (órdenes pendientes o parciales), por producto.
+  _pedidoPendiente(productoId) {
+    return this.uno(
+      `SELECT COALESCE(SUM(i.cantidad - i.recibido), 0) AS n FROM oc_items i JOIN ordenes_compra o ON o.id = i.oc_id
+       WHERE i.producto_id = ? AND o.estado IN ('pendiente', 'parcial') AND i.cantidad > i.recibido`,
+      [productoId]
+    ).n;
+  }
+
+  // Lista de compras por proveedor: lo que está en su stock mínimo o bajo él, menos lo que ya está pedido.
+  // Cada producto va a su proveedor habitual (ficha del producto) o, si no tiene, al último que se lo vendió.
   sugeridoPorProveedor() {
     const grupos = new Map();
     for (const p of this.sugeridoCompra()) {
-      const pp = this.uno(
-        `SELECT pp.proveedor_id, pp.costo, pv.nombre FROM proveedor_precios pp JOIN proveedores pv ON pv.id = pp.proveedor_id
-         WHERE pp.producto_id = ? AND pv.activo = 1 ORDER BY pp.fecha DESC LIMIT 1`,
-        [p.id]
-      );
+      const pendiente = this._pedidoPendiente(p.id);
+      const pedir = Math.max(0, Math.round((p.pedir - pendiente) * 1000) / 1000);
+      if (pedir <= 0) continue;
+      let pp = null;
+      if (p.proveedor_id) {
+        pp = this.uno(
+          `SELECT pv.id AS proveedor_id, pv.nombre, (SELECT costo FROM proveedor_precios WHERE proveedor_id = pv.id AND producto_id = ?) AS costo
+           FROM proveedores pv WHERE pv.id = ? AND pv.activo = 1`,
+          [p.id, p.proveedor_id]
+        );
+      }
+      if (!pp) {
+        pp = this.uno(
+          `SELECT pp.proveedor_id, pp.costo, pv.nombre FROM proveedor_precios pp JOIN proveedores pv ON pv.id = pp.proveedor_id
+           WHERE pp.producto_id = ? AND pv.activo = 1 ORDER BY pp.fecha DESC LIMIT 1`,
+          [p.id]
+        );
+      }
       const clave = pp ? pp.proveedor_id : 0;
       if (!grupos.has(clave)) grupos.set(clave, { proveedor_id: clave || null, proveedor: pp ? pp.nombre : '(sin proveedor)', items: [] });
-      grupos.get(clave).items.push({ ...p, costo: pp ? pp.costo : p.costo });
+      const costo = pp && pp.costo ? pp.costo : p.costo;
+      grupos.get(clave).items.push({ ...p, pedir, ya_pedido: pendiente, costo, costo_estimado: Math.round(pedir * costo) });
     }
-    return [...grupos.values()];
+    // Los productos sin proveedor quedan al final.
+    return [...grupos.values()].sort((x, y) => (x.proveedor_id ? 0 : 1) - (y.proveedor_id ? 0 : 1) || x.proveedor.localeCompare(y.proveedor));
+  }
+
+  // Lista de compras automática: crea una orden de compra pendiente por proveedor con lo que falta.
+  // No repite lo que ya está pedido. Los productos sin proveedor se informan para asignarlo.
+  crearPedidosAutomaticos({ bodega_id = null, usuario_id = null } = {}) {
+    const grupos = this.sugeridoPorProveedor();
+    const conProveedor = grupos.filter((g) => g.proveedor_id);
+    const sinProveedor = grupos.filter((g) => !g.proveedor_id).flatMap((g) => g.items);
+    const ordenes = this.transaccion(() => {
+      const creadas = conProveedor.map((g) =>
+        this.crearOrden({
+          proveedor_id: g.proveedor_id,
+          bodega_id,
+          usuario_id,
+          nota: 'Pedido automático según stock mínimo',
+          items: g.items.map((p) => ({ producto_id: p.id, cantidad: p.unidad === 'un' ? Math.ceil(p.pedir) : p.pedir, costo: p.costo })),
+        })
+      );
+      if (creadas.length) this.auditar('Pedidos automáticos', `${creadas.length} órdenes: ${creadas.map((o) => `OC-${o.id} ${o.proveedor}`).join(', ')}`, usuario_id);
+      return creadas;
+    });
+    return { ordenes, sinProveedor };
+  }
+
+  // Texto de una orden de compra para mandarla al proveedor (WhatsApp o correo).
+  textoOrden(id) {
+    const o = this.obtenerOrden(id);
+    const cfg = this.obtenerConfig();
+    const lineas = o.items
+      .filter((i) => i.cantidad > i.recibido)
+      .map((i) => `- ${i.nombre}${i.codigo ? ` (${i.codigo})` : ''}: ${Math.round((i.cantidad - i.recibido) * 1000) / 1000} ${i.unidad || 'un'}`);
+    return [
+      `Pedido de ${cfg.nombre_negocio || 'nuestro negocio'} (orden N° ${o.id}, ${o.fecha.slice(0, 10).split('-').reverse().join('-')})`,
+      '',
+      ...lineas,
+      '',
+      cfg.direccion ? `Entregar en: ${cfg.direccion}` : '',
+      'Gracias.',
+    ].filter((l, i, a) => l !== '' || (a[i - 1] !== '' && i > 0)).join('\n');
+  }
+
+  // Resumen del día para enviarlo al cerrar la caja: lo vendido y lo que falta reponer.
+  resumenDiario(cajaId = null) {
+    const fmt = (n) => '$' + Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const cfg = this.obtenerConfig();
+    const caja = cajaId ? this.uno('SELECT * FROM cajas WHERE id = ?', [cajaId]) : this.uno('SELECT * FROM cajas ORDER BY id DESC LIMIT 1');
+    const dia = (caja ? caja.cierre || caja.apertura : ahora()).slice(0, 10);
+    const d = this.ventasDelDia(dia);
+    const nombres = { efectivo: 'Efectivo', debito: 'Débito', credito: 'Crédito', transferencia: 'Transferencia', vale: 'Vales', cuenta: 'Fiado' };
+    const medios = Object.entries(d.porMedio).filter(([, v]) => v.total).map(([m, v]) => `  ${nombres[m] || m}: ${fmt(v.total)} (${v.cantidad})`);
+    const top = d.productos.slice(0, 5).map((p) => `  ${p.nombre}: ${Math.round(p.cantidad * 1000) / 1000}`);
+    const cajas = this.todos("SELECT id FROM cajas WHERE substr(COALESCE(cierre, apertura), 1, 10) = ? AND cierre IS NOT NULL ORDER BY id", [dia]);
+    const cierres = cajas.map((c) => {
+      const r = this.resumenCaja(c.id);
+      return `  Caja N° ${c.id} (${r.caja.nombre_cierre || 'sin usuario'}): ${fmt(r.totalVentas)}, diferencia ${r.diferencia === null ? '-' : fmt(r.diferencia)}`;
+    });
+    const grupos = this.sugeridoPorProveedor();
+    const reponer = grupos.flatMap((g) => [`  ${g.proveedor}:`, ...g.items.map((p) => `    - ${nombreCompleto(p)}: quedan ${Math.round(p.stock * 1000) / 1000}, pedir ${p.pedir}`)]);
+    const asunto = `${cfg.nombre_negocio || 'CajaLuz'}: resumen del ${dia.split('-').reverse().join('-')} - ${fmt(d.totalNeto)}`;
+    const texto = [
+      `Resumen del día ${dia.split('-').reverse().join('-')} - ${cfg.nombre_negocio || 'CajaLuz'}`,
+      '',
+      `Venta neta: ${fmt(d.totalNeto)} en ${d.cantidadVentas} ventas`,
+      `IVA incluido: ${fmt(d.iva.iva)}`,
+      ...medios,
+      d.anuladas.cantidad ? `Anuladas: ${d.anuladas.cantidad} (${fmt(d.anuladas.total)})` : '',
+      d.devoluciones.cantidad ? `Devoluciones: ${d.devoluciones.cantidad} (${fmt(d.devoluciones.total)})` : '',
+      '',
+      cierres.length ? 'Cierres de caja:' : '',
+      ...cierres,
+      '',
+      top.length ? 'Lo más vendido:' : '',
+      ...top,
+      '',
+      reponer.length ? 'Falta reponer:' : 'No hay productos bajo el stock mínimo.',
+      ...reponer,
+    ].filter((l, i, a) => l !== '' || (i > 0 && a[i - 1] !== '')).join('\n').trim();
+    return { dia, asunto, texto, totalNeto: d.totalNeto, porReponer: grupos.reduce((s, g) => s + g.items.length, 0) };
   }
 
   _productosVendidos(filtro, params) {
@@ -1915,6 +2394,8 @@ class BaseDatos {
         );
         idFinal = this.ultimoId();
       }
+      const desc = `"${n}" (${NOMBRE_ROL[rol]}${act ? '' : ', inactivo'})${nuevoPin && uid ? ', PIN cambiado' : ''}`;
+      this.auditar(uid ? 'Usuario modificado' : 'Usuario creado', desc);
       if (nuevoPin) {
         const sal = crypto.randomBytes(16).toString('hex');
         this.ejecutar('UPDATE usuarios SET pin_hash = ?, pin_sal = ? WHERE id = ?', [hashPin(nuevoPin, sal), sal, idFinal]);
@@ -1951,6 +2432,28 @@ class BaseDatos {
     return null;
   }
 
+  // Los precios incluyen IVA: separa el neto y el IVA de un monto.
+  desglosarIVA(monto) {
+    const tasa = Number(this.obtenerConfig().tasa_iva);
+    const t = Number.isFinite(tasa) && tasa >= 0 ? tasa : 19;
+    const neto = Math.round(monto / (1 + t / 100));
+    return { tasa: t, neto, iva: monto - neto };
+  }
+
+  // Kardex: movimientos de un producto con su valor a costo, para un período.
+  reporteKardex(productoId, desde, hasta) {
+    const [a, b] = this._rango(desde, hasta);
+    const p = this.productoPorId(productoId);
+    if (!p) throw new Error('Producto no encontrado');
+    return this.todos(
+      `SELECT m.fecha, m.tipo, m.referencia, m.nota, m.cantidad, m.stock_resultante, b.nombre AS bodega, u.nombre AS usuario,
+              COALESCE(m.costo, ?) AS costo, ROUND(m.cantidad * COALESCE(m.costo, ?)) AS valor
+       FROM movimientos m LEFT JOIN bodegas b ON b.id = m.bodega_id LEFT JOIN usuarios u ON u.id = m.usuario_id
+       WHERE m.producto_id = ? AND m.fecha BETWEEN ? AND ? ORDER BY m.id`,
+      [p.costo, p.costo, p.id, a, b]
+    );
+  }
+
   // ---------- reportes ----------
   // desde / hasta: "AAAA-MM-DD" (ambos incluidos)
   _rango(desde, hasta) {
@@ -1982,6 +2485,9 @@ class BaseDatos {
       for (const p of pagos.filter((x) => x.dia === d.dia)) f[p.medio] = p.total;
       f.devoluciones = (devs.find((x) => x.dia === d.dia) || {}).total || 0;
       f.neto = f.total - f.devoluciones;
+      const iva = this.desglosarIVA(f.neto);
+      f.neto_sin_iva = iva.neto;
+      f.iva = iva.iva;
       return f;
     });
   }
@@ -2058,7 +2564,7 @@ class BaseDatos {
     const [a, b] = this._rango(desde, hasta);
     return this.todos(
       `SELECT m.fecha, p.nombre, p.variante, m.referencia AS motivo, m.nota, -m.cantidad AS cantidad,
-              ROUND(-m.cantidad * p.costo) AS valor, b.nombre AS bodega, u.nombre AS usuario
+              ROUND(-m.cantidad * COALESCE(m.costo, p.costo)) AS valor, b.nombre AS bodega, u.nombre AS usuario
        FROM movimientos m JOIN productos p ON p.id = m.producto_id LEFT JOIN bodegas b ON b.id = m.bodega_id
        LEFT JOIN usuarios u ON u.id = m.usuario_id
        WHERE m.tipo = 'merma' AND m.fecha BETWEEN ? AND ? ORDER BY m.fecha DESC`,
@@ -2109,4 +2615,4 @@ class BaseDatos {
   }
 }
 
-module.exports = { BaseDatos, MEDIOS_PAGO, MEDIOS_DEVOLUCION, TIPOS_PROMO, ROLES, NOMBRE_ROL, UNIDADES, MOTIVOS_MERMA, ahora };
+module.exports = { BaseDatos, DatosDanados, tomarBloqueo, MEDIOS_PAGO, MEDIOS_DEVOLUCION, TIPOS_PROMO, ROLES, NOMBRE_ROL, UNIDADES, MOTIVOS_MERMA, ahora };

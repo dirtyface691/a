@@ -230,7 +230,7 @@ async function actualizarEstadoCaja() {
 // VENDER
 // ------------------------------------------------------------------
 // calc: el cálculo del programa (promociones, descuentos y total) para el pedido actual.
-const venta = { items: [], medio: 'efectivo', ultimo: -1, calc: null, cliente: null, descuento: null, pagos: [] };
+const venta = { items: [], medio: 'efectivo', ultimo: -1, calc: null, descuento: null, pagos: [] };
 const catalogo = { productos: [], categoria: '' };
 const SIN_CATEGORIA = '\u0000sin';
 
@@ -599,7 +599,6 @@ function limpiarVenta() {
   venta.calc = null;
   venta.descuento = null;
   venta.pagos = [];
-  elegirCliente(null);
   $('#v-pago').value = '';
   $('#v-vale').value = '';
   $('#v-vale-saldo').textContent = '';
@@ -614,7 +613,6 @@ function elegirMedio(m) {
   $('#v-bloque-efectivo').hidden = m !== 'efectivo';
   $('#v-bloque-vale').hidden = m !== 'vale';
   $('#v-bloque-mixto').hidden = m !== 'mixto';
-  if (m === 'cuenta' && !venta.cliente) elegirClienteVenta();
   if (m === 'mixto') {
     if (!venta.pagos.length) venta.pagos = [{ medio: 'efectivo', monto: '' }, { medio: 'debito', monto: '' }];
     dibujarMixto(true);
@@ -623,7 +621,7 @@ function elegirMedio(m) {
 }
 
 // ---------- pago dividido en varios medios ----------
-const MEDIOS_MIXTO = ['efectivo', 'debito', 'credito', 'transferencia', 'vale', 'cuenta'];
+const MEDIOS_MIXTO = ['efectivo', 'debito', 'credito', 'transferencia', 'vale'];
 
 function dibujarMixto(rehacer = false) {
   if (venta.medio !== 'mixto') return;
@@ -653,7 +651,6 @@ $('#v-pagos').addEventListener('input', (e) => {
   if (el.dataset.campo === 'monto') pg.monto = leerPesos(el.value);
   else if (el.dataset.campo === 'medio') {
     pg.medio = el.value;
-    if (pg.medio === 'cuenta' && !venta.cliente) elegirClienteVenta();
     return dibujarMixto(true);
   } else pg.referencia = el.value;
   dibujarMixto();
@@ -692,59 +689,6 @@ $('#v-vale').addEventListener('input', () => {
   }, 250);
 });
 
-// ---------- cliente de la venta ----------
-function elegirCliente(c) {
-  venta.cliente = c;
-  $('#v-cliente-nombre').textContent = c ? `${c.nombre}${c.saldo ? ` (debe ${pesos(c.saldo)})` : ''}` : 'sin cliente';
-  $('#v-cliente-quitar').hidden = !c;
-}
-
-async function elegirClienteVenta() {
-  mostrarDetalle(
-    `<h2>Cliente de la venta</h2>
-     <input id="det-cbuscar" type="search" placeholder="Nombre, RUT o teléfono">
-     <ul id="det-clientes" class="lista-elegir"></ul>
-     <details class="nuevo-cliente"><summary>Cliente nuevo</summary>
-       <div class="fila"><label>Nombre <input id="det-cnombre" type="text"></label><label>RUT <input id="det-crut" type="text"></label></div>
-       <div class="fila"><label>Teléfono <input id="det-ctel" type="text"></label></div>
-       <button class="primario" id="det-ccrear">Crear y elegir</button>
-       ${esAdmin() ? '' : '<p class="ayuda">El crédito (fiado) para clientes nuevos lo asigna el administrador.</p>'}
-     </details>`
-  );
-  const buscar = async () => {
-    const lista = await llamar('listarClientes', $('#det-cbuscar').value);
-    $('#det-clientes').innerHTML = lista.length
-      ? lista
-          .slice(0, 30)
-          .map(
-            (c) => `<li data-cliente="${c.id}"><strong>${esc(c.nombre)}</strong> <span class="ayuda">${esc(c.rut || '')} ${esc(c.telefono || '')}</span>
-              <span class="ayuda">${c.saldo ? `debe ${pesos(c.saldo)}` : ''}${c.limite_credito ? ` · crédito ${pesos(c.limite_credito)}` : ''}</span></li>`
-          )
-          .join('')
-      : '<li class="vacio">Sin resultados</li>';
-    $('#det-clientes').onclick = (e) => {
-      const li = e.target.closest('[data-cliente]');
-      if (!li) return;
-      elegirCliente(lista.find((c) => c.id === Number(li.dataset.cliente)));
-      $('#dlg-detalle').close();
-    };
-  };
-  $('#det-cbuscar').addEventListener('input', () => buscar().catch(error));
-  $('#det-ccrear').addEventListener('click', async () => {
-    try {
-      const c = await llamar('guardarCliente', { nombre: $('#det-cnombre').value, rut: $('#det-crut').value, telefono: $('#det-ctel').value });
-      elegirCliente({ ...c, saldo: 0 });
-      $('#dlg-detalle').close();
-    } catch (e) {
-      error(e);
-    }
-  });
-  await buscar();
-  $('#det-cbuscar').focus();
-}
-
-$('#v-cliente-elegir').addEventListener('click', () => elegirClienteVenta().catch(error));
-$('#v-cliente-quitar').addEventListener('click', () => elegirCliente(null));
 $('#v-descuento').addEventListener('click', pedirDescuentoVenta);
 
 // Pide el PIN del administrador en una ventana; devuelve el PIN o null si se cancela.
@@ -779,7 +723,7 @@ async function cobrar(pinAdmin = null) {
   $('#v-cobrar').disabled = true;
   let pedirAutorizacion = null;
   try {
-    const datos = { ...datosVenta(), cliente_id: venta.cliente ? venta.cliente.id : null };
+    const datos = datosVenta();
     if (venta.medio === 'mixto') {
       datos.pagos = venta.pagos.filter((pg) => Number(pg.monto) > 0).map((pg) => ({ medio: pg.medio, monto: Number(pg.monto), referencia: pg.referencia || '' }));
       if (!datos.pagos.length) throw new Error('Escriba los montos de cada medio de pago');
@@ -918,7 +862,6 @@ function abrirDevolucion(v) {
            <option value="debito">Reverso débito</option>
            <option value="credito">Reverso crédito</option>
            <option value="transferencia">Transferencia</option>
-           ${v.cliente_id ? '<option value="cuenta">Rebaja de la cuenta del cliente</option>' : ''}
          </select></label>
        <label>Motivo <input id="dv-motivo" type="text" placeholder="Ej.: talla equivocada"></label>
      </div>
@@ -1047,8 +990,10 @@ async function abrirProducto(id) {
   const form = $('#prod-form');
   form.reset();
   $('#prod-error').textContent = '';
-  const cats = await llamar('categorias');
+  const [cats, provs] = await Promise.all([llamar('categorias'), llamar('listarProveedores')]);
   $('#lista-categorias').innerHTML = cats.map((c) => `<option value="${esc(c)}">`).join('');
+  $('#prod-proveedor').innerHTML = '<option value="">(Sin proveedor fijo: el último que lo vendió)</option>' +
+    provs.map((v) => `<option value="${v.id}">${esc(v.nombre)}</option>`).join('');
   let p = { id: '', codigo: '', nombre: '', categoria: '', costo: 0, precio: 0, stock: 0, stock_minimo: 0, activo: 1,
     variante: '', unidad: 'un', stock_maximo: 0, vence: '' };
   if (id) p = await llamar('productoPorId', id);
@@ -1066,6 +1011,7 @@ async function abrirProducto(id) {
   form.variante.value = p.variante || '';
   form.unidad.value = p.unidad || 'un';
   form.vence.value = p.vence || '';
+  form.proveedor_id.value = p.proveedor_id || '';
   form.activo.checked = !!p.activo;
   $('#prod-titulo').textContent = id ? 'Editar producto' : 'Nuevo producto';
   actualizarMargen();
@@ -1105,6 +1051,7 @@ $('#prod-form').addEventListener('submit', async (e) => {
       variante: form.variante.value,
       unidad: form.unidad.value,
       vence: form.vence.value || null,
+      proveedor_id: form.proveedor_id.value ? Number(form.proveedor_id.value) : null,
       activo: form.activo.checked,
     });
     $('#dlg-producto').close();
@@ -1785,7 +1732,8 @@ function cifrasCaja(r) {
     ${r.egresos ? `<div><span>− Retiros y pagos</span><strong>${pesos(r.egresos)}</strong></div>` : ''}
     ${dev.porMedio.efectivo ? `<div><span>− Devoluciones en efectivo</span><strong>${pesos(dev.porMedio.efectivo)}</strong></div>` : ''}
     <div class="total-fila"><span>Efectivo esperado en caja</span><strong>${pesos(r.efectivoEsperado)}</strong></div>
-  </div>`;
+  </div>
+  ${r.iva ? `<p class="ayuda">Venta neta ${pesos(r.iva.neto + r.iva.iva)}: neto ${pesos(r.iva.neto)} + IVA ${String(r.iva.tasa).replace('.', ',')} % ${pesos(r.iva.iva)}</p>` : ''}`;
 }
 
 function listaMovimientosCaja(r) {
@@ -1871,15 +1819,34 @@ async function dibujarCaja() {
       if (!confirm(`¿Cerrar la caja?\n\nEfectivo esperado: ${pesos(r.efectivoEsperado)}\nEfectivo contado: ${pesos(contado)}\nDiferencia: ${pesos(d)}`)) return;
       const res = await window.caja.cerrarCaja({ efectivo_contado: contado, notas: $('#c-notas').value });
       if (!res.ok) return error(res.error);
-      const { resumen, respaldo } = res.valor;
+      const { resumen, respaldo, diario, correo, whatsapp } = res.valor;
       await imprimir(documentoCierre(resumen, config));
       if (respaldo && respaldo.startsWith('ERROR')) aviso(`Caja cerrada, pero el respaldo falló: ${respaldo}`, 'error');
       else aviso('Caja cerrada y respaldo guardado', 'ok');
       dibujarCaja();
+      mostrarResumenDiario(diario, resumen.caja.id, [correo, whatsapp].filter(Boolean));
     });
   }
   $('#c-anteriores').hidden = !esAdmin();
   if (esAdmin()) await dibujarHistorial();
+}
+
+// Resumen del día al cerrar: se puede reenviar por WhatsApp o copiar.
+function mostrarResumenDiario(diario, cajaId, estados = []) {
+  if (!diario) return;
+  mostrarDetalle(
+    `<h2>Resumen del día</h2>
+     ${estados.map((t) => `<p class="${t.startsWith('ERROR') ? 'integridad-mal' : 'integridad-ok'}">${esc(t)}</p>`).join('')}
+     <pre class="resumen-diario">${esc(diario.texto)}</pre>`,
+    [
+      { texto: 'Copiar', accion: async () => { await navigator.clipboard.writeText(diario.texto); aviso('Resumen copiado', 'ok'); return true; } },
+      { texto: 'Enviar por WhatsApp', clase: 'primario', accion: async () => {
+          const r = await window.caja.whatsapp('resumen', cajaId);
+          if (!r.ok) error(r.error);
+          return true;
+        } },
+    ]
+  );
 }
 
 async function dibujarHistorial() {
@@ -1940,7 +1907,8 @@ async function dibujarDia() {
       .join('') +
     dato(`Anuladas (${r.anuladas.cantidad})`, pesos(r.anuladas.total)) +
     (r.devoluciones.cantidad ? dato(`Devoluciones (${r.devoluciones.cantidad})`, `−${pesos(r.devoluciones.total)}`) + dato('Venta neta', pesos(r.totalNeto), 'destacado') : '') +
-    (r.descuentos ? dato('Descuentos dados', pesos(r.descuentos)) : '');
+    (r.descuentos ? dato('Descuentos dados', pesos(r.descuentos)) : '') +
+    (r.iva ? dato(`IVA incluido (${String(r.iva.tasa).replace('.', ',')} %)`, pesos(r.iva.iva)) : '');
   $('#d-ventas tbody').innerHTML = r.ventas.length
     ? r.ventas
         .map(
@@ -2160,145 +2128,6 @@ $('#pr-tabla').addEventListener('click', (e) => {
 });
 
 // ------------------------------------------------------------------
-// CLIENTES
-// ------------------------------------------------------------------
-async function dibujarClientes() {
-  const lista = await llamar('listarClientes', $('#cl-buscar').value);
-  $('#cl-tabla tbody').innerHTML = lista.length
-    ? lista
-        .map(
-          (c) => `<tr><td>${esc(c.nombre)}</td><td>${esc(c.rut || '')}</td><td>${esc(c.telefono || '')}</td>
-          <td class="num ${c.saldo > 0 ? 'negativo' : ''}">${c.saldo ? pesos(c.saldo) : '-'}</td>
-          <td class="num">${c.limite_credito ? pesos(c.limite_credito) : 'Sin crédito'}</td>
-          <td class="num"><button class="mini" data-ficha="${c.id}">Ficha</button>
-            ${c.saldo > 0 ? `<button class="mini" data-abono="${c.id}">Abonar</button>` : ''}
-            ${esAdmin() ? `<button class="mini" data-editar-cliente="${c.id}">Editar</button>` : ''}</td></tr>`
-        )
-        .join('')
-    : '<tr><td colspan="6" class="vacio">No hay clientes. Use "Nuevo cliente".</td></tr>';
-  return lista;
-}
-
-function formularioCliente(c = {}) {
-  mostrarDetalle(
-    `<h2>${c.id ? 'Editar cliente' : 'Nuevo cliente'}</h2>
-     <div class="fila"><label>Nombre <input id="cf-nombre" type="text" value="${esc(c.nombre || '')}"></label>
-       <label>RUT <input id="cf-rut" type="text" value="${esc(c.rut || '')}"></label></div>
-     <div class="fila"><label>Teléfono <input id="cf-tel" type="text" value="${esc(c.telefono || '')}"></label>
-       <label>Email <input id="cf-email" type="text" value="${esc(c.email || '')}"></label></div>
-     <label>Dirección <input id="cf-dir" type="text" value="${esc(c.direccion || '')}"></label>
-     <label>Notas <input id="cf-notas" type="text" value="${esc(c.notas || '')}"></label>
-     ${esAdmin() ? `<label>Límite de crédito para fiado ($0 = no puede comprar fiado) <input id="cf-limite" type="text" inputmode="numeric" value="${c.limite_credito || ''}"></label>
-       <label class="check"><input id="cf-activo" type="checkbox" ${c.activo === 0 ? '' : 'checked'}> Activo</label>` : '<p class="ayuda">El crédito (fiado) lo asigna el administrador.</p>'}`,
-    [
-      {
-        texto: 'Guardar',
-        clase: 'primario',
-        accion: async () => {
-          try {
-            await llamar('guardarCliente', {
-              id: c.id,
-              nombre: $('#cf-nombre').value,
-              rut: $('#cf-rut').value,
-              telefono: $('#cf-tel').value,
-              email: $('#cf-email').value,
-              direccion: $('#cf-dir').value,
-              notas: $('#cf-notas').value,
-              limite_credito: esAdmin() ? leerPesos($('#cf-limite').value) : 0,
-              activo: esAdmin() ? $('#cf-activo').checked : true,
-            });
-            aviso('Cliente guardado', 'ok');
-            dibujarClientes();
-          } catch (e) {
-            error(e);
-            return true;
-          }
-        },
-      },
-    ]
-  );
-  $('#cf-nombre').focus();
-}
-
-async function fichaCliente(id) {
-  const c = await llamar('fichaCliente', id);
-  mostrarDetalle(
-    `<h2>${esc(c.nombre)}</h2>
-     <p class="ayuda">${[c.rut && `RUT ${esc(c.rut)}`, c.telefono && esc(c.telefono), c.email && esc(c.email), c.direccion && esc(c.direccion)].filter(Boolean).join(' · ')}</p>
-     <div class="cifras">
-       <div><span>Total comprado</span><strong>${pesos(c.totalComprado)}</strong></div>
-       <div><span>Debe</span><strong class="${c.saldo > 0 ? 'negativo' : ''}">${pesos(c.saldo)}</strong></div>
-       <div><span>Límite de crédito</span><strong>${pesos(c.limite_credito)}</strong></div>
-       <div><span>Disponible para fiado</span><strong>${pesos(Math.max(0, c.limite_credito - c.saldo))}</strong></div>
-     </div>
-     <h3>Compras</h3>
-     <table class="tabla"><thead><tr><th>N°</th><th>Fecha</th><th class="num">Total</th><th class="num">Fiado</th><th></th></tr></thead><tbody>
-     ${c.ventas.map((v) => `<tr class="${v.anulada ? 'inactivo' : ''}"><td>${v.id}</td><td>${fechaHora(v.fecha)}</td><td class="num">${pesos(v.total)}</td>
-       <td class="num">${v.a_cuenta ? pesos(v.a_cuenta) : ''}</td><td class="num"><button class="mini" data-venta="${v.id}">Ver</button></td></tr>`).join('') || '<tr><td colspan="5" class="vacio">Sin compras</td></tr>'}
-     </tbody></table>
-     ${c.abonos.length ? `<h3>Abonos</h3><table class="tabla"><tbody>${c.abonos
-       .map((a) => `<tr><td>${fechaHora(a.fecha)}</td><td>${NOMBRE_MEDIO[a.medio]}</td><td>${esc(a.nota || '')}</td><td class="num">${pesos(a.monto)}</td></tr>`)
-       .join('')}</tbody></table>` : ''}
-     ${c.productos.length ? `<h3>Lo que más compra</h3><p class="ayuda">${c.productos.slice(0, 8).map((p) => `${esc(p.nombre)} (${cantidad(p.cantidad)})`).join(' · ')}</p>` : ''}`,
-    c.saldo > 0 ? [{ texto: 'Registrar abono', clase: 'primario', accion: () => setTimeout(() => abonar(c), 0) }] : []
-  );
-  $('#det-contenido').onclick = (e) => {
-    const b = e.target.closest('[data-venta]');
-    if (b) verVenta(Number(b.dataset.venta)).catch(error);
-  };
-}
-
-function abonar(c) {
-  mostrarDetalle(
-    `<h2>Abono de ${esc(c.nombre)}</h2><p>Debe <strong>${pesos(c.saldo)}</strong>.</p>
-     <div class="fila"><label>Monto <input id="ab-monto" type="text" inputmode="numeric" value="${c.saldo}"></label>
-       <label>Medio <select id="ab-medio"><option value="efectivo">Efectivo</option><option value="debito">Débito</option>
-       <option value="credito">Crédito</option><option value="transferencia">Transferencia</option></select></label></div>
-     <label>Nota <input id="ab-nota" type="text" placeholder="Opcional"></label>`,
-    [
-      {
-        texto: 'Registrar abono',
-        clase: 'primario',
-        accion: async () => {
-          try {
-            const r = await llamar('registrarAbono', { cliente_id: c.id, monto: leerPesos($('#ab-monto').value), medio: $('#ab-medio').value, nota: $('#ab-nota').value });
-            aviso(`Abono registrado. Queda debiendo ${pesos(r.saldo)}`, 'ok');
-            if (vistaActual === 'clientes') dibujarClientes();
-          } catch (e) {
-            error(e);
-            return true;
-          }
-        },
-      },
-    ]
-  );
-  $('#ab-monto').select();
-}
-
-let temporizadorClientes = null;
-$('#cl-buscar').addEventListener('input', () => {
-  clearTimeout(temporizadorClientes);
-  temporizadorClientes = setTimeout(() => dibujarClientes().catch(error), 200);
-});
-$('#cl-nuevo').addEventListener('click', () => formularioCliente());
-$('#cl-tabla').addEventListener('click', async (e) => {
-  const f = e.target.closest('[data-ficha]');
-  const a = e.target.closest('[data-abono]');
-  const ed = e.target.closest('[data-editar-cliente]');
-  try {
-    if (f) await fichaCliente(Number(f.dataset.ficha));
-    if (a) abonar(await llamar('fichaCliente', Number(a.dataset.abono)));
-    if (ed) formularioCliente(await llamar('fichaCliente', Number(ed.dataset.editarCliente)));
-  } catch (err) {
-    error(err);
-  }
-});
-alMostrar.clientes = async () => {
-  await dibujarClientes();
-  $('#cl-buscar').focus();
-};
-
-// ------------------------------------------------------------------
 // COMPRAS: órdenes de compra y proveedores
 // ------------------------------------------------------------------
 const ESTADO_OC = { pendiente: 'Pendiente', parcial: 'Recibida en parte', recibida: 'Recibida', anulada: 'Anulada' };
@@ -2434,6 +2263,13 @@ async function verOrden(id) {
      ${o.recepciones.length ? `<p class="ayuda">Recepciones: ${o.recepciones.map((r) => `${fechaHora(r.fecha)}${r.referencia ? ` (${esc(r.referencia)})` : ''}`).join(' · ')}</p>` : ''}`,
     [
       { texto: 'Imprimir', accion: () => (imprimir(documentoOrden(o, config)), true) },
+      ...(abierta && esAdmin()
+        ? [{ texto: 'Enviar por WhatsApp', accion: async () => {
+            const r = await window.caja.whatsapp('orden', o.id);
+            if (!r.ok) error(r.error);
+            return true;
+          } }]
+        : []),
       ...(abierta && esAdmin() && o.estado === 'pendiente'
         ? [{ texto: 'Anular orden', clase: 'peligro', accion: async () => {
             if (!confirm('¿Anular la orden?')) return true;
@@ -2573,6 +2409,42 @@ async function fichaProveedor(id) {
 $('#oc-estado').addEventListener('change', () => dibujarOrdenes().catch(error));
 $('#oc-nueva').addEventListener('click', () => nuevaOrden().catch(error));
 $('#oc-sugerido').addEventListener('click', () => ordenesDesdeSugerido().catch(error));
+$('#oc-automatico').addEventListener('click', async () => {
+  try {
+    const grupos = await llamar('sugeridoPorProveedor');
+    if (!grupos.length) return aviso('No falta nada: no hay productos bajo su stock mínimo (o ya están pedidos)', 'ok');
+    const con = grupos.filter((g) => g.proveedor_id);
+    const sin = grupos.filter((g) => !g.proveedor_id).flatMap((g) => g.items);
+    if (con.length && !confirm(`Se crearán ${con.length} órdenes de compra pendientes (una por proveedor):\n\n${con.map((g) => `• ${g.proveedor}: ${g.items.length} productos, ${pesos(g.items.reduce((s, p) => s + p.costo_estimado, 0))}`).join('\n')}\n\nPodrá revisarlas, cambiarlas o anularlas antes de enviarlas.`)) return;
+    const r = con.length ? await llamar('crearPedidosAutomaticos', {}) : { ordenes: [], sinProveedor: sin };
+    dibujarOrdenes();
+    mostrarDetalle(
+      `<h2>Lista de compras</h2>
+       ${r.ordenes.length ? `<p class="integridad-ok">Se crearon ${r.ordenes.length} órdenes pendientes.</p>` : ''}
+       ${r.ordenes.map((o) => `<div class="grupo-sugerido"><div class="acciones"><h3>OC N° ${o.id} · ${esc(o.proveedor)}</h3><span class="espacio"></span>
+          <span class="ayuda">${o.items.length} productos · ${pesos(o.total)}</span>
+          <button class="mini" data-ver-oc="${o.id}">Ver o imprimir</button>
+          <button class="mini primario" data-wa-oc="${o.id}">WhatsApp</button></div>
+          <p class="ayuda">${o.items.map((i) => `${esc(i.nombre)} (${cantidad(i.cantidad)})`).join(' · ')}</p></div>`).join('')}
+       ${r.sinProveedor.length ? `<h3>Sin proveedor asignado</h3><p class="ayuda">Asígneles un proveedor en Productos → Editar (Proveedor habitual):
+          ${r.sinProveedor.map((p) => `${esc(nombreProducto(p))} (pedir ${cantidad(p.pedir)})`).join(' · ')}</p>` : ''}`
+    );
+    $('#det-contenido').onclick = async (e) => {
+      const v = e.target.closest('[data-ver-oc]');
+      const w = e.target.closest('[data-wa-oc]');
+      if (v) {
+        $('#dlg-detalle').close();
+        verOrden(Number(v.dataset.verOc)).catch(error);
+      }
+      if (w) {
+        const res = await window.caja.whatsapp('orden', Number(w.dataset.waOc));
+        if (!res.ok) error(res.error);
+      }
+    };
+  } catch (err) {
+    error(err);
+  }
+});
 $('#oc-tabla').addEventListener('click', (e) => {
   const b = e.target.closest('[data-oc]');
   if (b) verOrden(Number(b.dataset.oc)).catch(error);
@@ -2606,10 +2478,11 @@ const REPORTES = {
       { titulo: 'Crédito', num: true, texto: (f) => pesos(f.credito), csv: (f) => f.credito },
       { titulo: 'Transferencia', num: true, texto: (f) => pesos(f.transferencia), csv: (f) => f.transferencia },
       { titulo: 'Vales', num: true, texto: (f) => pesos(f.vale), csv: (f) => f.vale },
-      { titulo: 'Fiado', num: true, texto: (f) => pesos(f.cuenta), csv: (f) => f.cuenta },
       { titulo: 'Total', num: true, texto: (f) => pesos(f.total), csv: (f) => f.total },
       { titulo: 'Devoluciones', num: true, texto: (f) => pesos(f.devoluciones), csv: (f) => f.devoluciones },
       { titulo: 'Neto', num: true, texto: (f) => pesos(f.neto), csv: (f) => f.neto },
+      { titulo: 'Neto sin IVA', num: true, texto: (f) => pesos(f.neto_sin_iva), csv: (f) => f.neto_sin_iva },
+      { titulo: 'IVA', num: true, texto: (f) => pesos(f.iva), csv: (f) => f.iva },
     ],
     resumen: (filas) => {
       const total = filas.reduce((s, f) => s + f.total, 0);
@@ -2617,6 +2490,7 @@ const REPORTES = {
       return [
         ['Total vendido', pesos(total)],
         ['Venta neta (menos devoluciones)', pesos(filas.reduce((s, f) => s + f.neto, 0))],
+        ['IVA débito estimado', pesos(filas.reduce((s, f) => s + f.iva, 0))],
         ['N° de ventas', ventas],
         ['Venta promedio', pesos(ventas ? total / ventas : 0)],
         ['Promedio por día', pesos(filas.length ? total / filas.length : 0)],
@@ -2804,18 +2678,22 @@ Object.assign(REPORTES, {
     ],
     resumen: (filas) => [['Registros', filas.length], ['Pérdida a costo', pesos(filas.reduce((s, f) => s + f.valor, 0))]],
   },
-  cobrar: {
-    titulo: 'Cuentas por cobrar',
-    fechas: false,
-    cargar: () => llamar('cuentasPorCobrar'),
+  auditoria: {
+    titulo: 'Registro de cambios',
+    fechas: true,
+    cargar: (d, h) => llamar('reporteAuditoria', d, h),
     columnas: [
-      { titulo: 'Cliente', texto: (f) => f.nombre },
-      { titulo: 'RUT', texto: (f) => f.rut || '' },
-      { titulo: 'Teléfono', texto: (f) => f.telefono || '' },
-      { titulo: 'Límite', num: true, texto: (f) => pesos(f.limite_credito), csv: (f) => f.limite_credito },
-      { titulo: 'Debe', num: true, texto: (f) => pesos(f.saldo), csv: (f) => f.saldo },
+      { titulo: 'Fecha', texto: (f) => fechaHora(f.fecha) },
+      { titulo: 'Usuario', texto: (f) => f.usuario || '' },
+      { titulo: 'Acción', texto: (f) => f.accion },
+      { titulo: 'Detalle', texto: (f) => f.detalle || '' },
     ],
-    resumen: (filas) => [['Clientes con deuda', filas.length], ['Total por cobrar', pesos(filas.reduce((s, f) => s + f.saldo, 0))]],
+    resumen: (filas) => [
+      ['Registros', filas.length],
+      ['Anulaciones', filas.filter((f) => f.accion === 'Venta anulada').length],
+      ['Cambios de precio', filas.filter((f) => /precio/i.test(f.detalle) && f.accion.startsWith('Producto') || f.accion === 'Precio cambiado en venta').length],
+      ['PIN incorrectos', filas.filter((f) => f.accion === 'PIN incorrecto').length],
+    ],
   },
 });
 
@@ -2875,7 +2753,7 @@ alMostrar.reportes = async () => {
 // ------------------------------------------------------------------
 // CONFIGURACIÓN
 // ------------------------------------------------------------------
-const CASILLAS = ['imprimir_al_vender', 'imprimir_sin_preguntar'];
+const CASILLAS = ['imprimir_al_vender', 'imprimir_sin_preguntar', 'permitir_stock_negativo', 'enviar_resumen_correo', 'abrir_whatsapp_al_cerrar'];
 
 alMostrar.config = async () => {
   await cargarConfig();
@@ -2901,23 +2779,87 @@ alMostrar.config = async () => {
   $('#cfg-archivo').textContent = info.archivoDatos;
   $('#cfg-respaldos').textContent = info.carpetaRespaldos;
   $('#cfg-version').textContent = `CajaLuz versión ${info.version}`;
+  $('#cfg-smtp-clave').value = '';
+  $('#cfg-smtp-clave').placeholder = config.smtp_clave_guardada === '1' ? 'Guardada (escriba para cambiarla)' : 'Sin clave';
 };
 
-$('#cfg-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
+// Guarda la configuración de la pantalla (y la clave del correo, si se escribió una). Devuelve true si se guardó.
+async function guardarFormConfig(mostrarAviso = true) {
   const valores = {};
-  for (const el of e.target.elements) {
+  for (const el of $('#cfg-form').elements) {
     if (!el.name) continue;
     valores[el.name] = CASILLAS.includes(el.name) ? (el.checked ? '1' : '0') : el.value;
   }
   try {
+    const clave = $('#cfg-smtp-clave').value;
+    if (clave) {
+      await pedir(window.caja.guardarClaveCorreo, clave);
+      $('#cfg-smtp-clave').value = '';
+    }
     config = await llamar('guardarConfig', valores);
-    aviso('Configuración guardada', 'ok');
+    $('#cfg-smtp-clave').placeholder = config.smtp_clave_guardada === '1' ? 'Guardada (escriba para cambiarla)' : 'Sin clave';
+    const wa = $('#cfg-form').elements.whatsapp_resumen;
+    if (wa) wa.value = config.whatsapp_resumen || '';
+    if (mostrarAviso) aviso('Configuración guardada', 'ok');
+    return true;
+  } catch (err) {
+    error(err);
+    return false;
+  }
+}
+
+$('#cfg-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await guardarFormConfig();
+});
+$('#cfg-abrir').addEventListener('click', () => window.caja.abrirCarpetaDatos());
+$('#cfg-probar-correo').addEventListener('click', async (e) => {
+  e.target.disabled = true;
+  try {
+    if (!(await guardarFormConfig(false))) return;
+    aviso('Guardado. Enviando correo de prueba…');
+    const r = await window.caja.probarCorreo();
+    if (r.ok) aviso(`Correo de prueba enviado a ${r.valor}. Revise la bandeja de entrada (o Spam).`, 'ok');
+    else error(r.error);
+  } finally {
+    e.target.disabled = false;
+  }
+});
+$('#cfg-probar-whatsapp').addEventListener('click', async (e) => {
+  e.target.disabled = true;
+  try {
+    if (!(await guardarFormConfig(false))) return;
+    const r = await window.caja.whatsapp('resumen');
+    if (r.ok) aviso('Se abrió WhatsApp con el resumen de hoy: toque Enviar', 'ok');
+    else error(r.error);
+  } finally {
+    e.target.disabled = false;
+  }
+});
+$('#cfg-revisar').addEventListener('click', async () => {
+  try {
+    const r = await llamar('repararIntegridad');
+    const lista = r.problemas.map((p) => `<li>${esc(p.detalle)}</li>`).join('');
+    $('#cfg-integridad').innerHTML = r.ok
+      ? `<p class="integridad-ok">Todo cuadra.${r.reparados ? ` Se corrigió el stock total de ${r.reparados} productos.` : ''}</p>`
+      : `<p class="integridad-mal">Hay datos que revisar:</p><ul class="ayuda">${lista}</ul>`;
   } catch (err) {
     error(err);
   }
 });
-$('#cfg-abrir').addEventListener('click', () => window.caja.abrirCarpetaDatos());
+
+// Si el disco falla (lleno, pendrive, antivirus), el programa sigue funcionando y avisa en rojo
+// hasta que pueda guardar.
+setInterval(async () => {
+  try {
+    const e = await window.caja.estadoDatos();
+    const el = $('#alerta-disco');
+    el.hidden = !e.pendiente;
+    if (e.pendiente) el.textContent = `Atención: los últimos cambios aún no se pudieron guardar en el disco (${e.error}). No cierre el programa; se reintenta solo.`;
+  } catch {
+    /* sin respuesta: se intenta de nuevo */
+  }
+}, 10000);
 $('#cfg-extra-elegir').addEventListener('click', async () => {
   const r = await window.caja.elegirCarpeta();
   if (r.ok) $('#cfg-extra').value = r.valor;
