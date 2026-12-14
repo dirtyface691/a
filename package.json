@@ -1,18 +1,17 @@
 {
   "name": "caja-luz",
   "productName": "CajaLuz",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Punto de venta para el negocio: ventas, stock, cierre de caja y reportes",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "build:win": "electron-packager . CajaLuz --platform=win32 --arch=x64 --out=dist --overwrite --ignore=^/dist --ignore=^/test --ignore=^/plantillas --ignore=^/instalador --ignore=^/recursos --icon=recursos/icono.ico --ignore=\"^/node_modules/sql\\.js/(?!package\\.json$|dist/sql-wasm\\.(js|wasm)$|dist/?$)\" --app-copyright=CajaLuz --win32metadata.CompanyName=CajaLuz --win32metadata.ProductName=CajaLuz --win32metadata.FileDescription=\"Punto de venta CajaLuz\"",
+    "build:win": "electron-packager . CajaLuz --platform=win32 --arch=x64 --out=dist --overwrite --ignore=^/dist --ignore=^/test --ignore=^/plantillas --ignore=^/instalador --ignore=^/recursos --icon=recursos/icono.ico --app-copyright=CajaLuz --win32metadata.CompanyName=CajaLuz --win32metadata.ProductName=CajaLuz --win32metadata.FileDescription=\"Punto de venta CajaLuz\"",
     "build:instalador": "npm run build:win && node instalador/armar.js"
   },
   "dependencies": {
-    "nodemailer": "^10.6.7",
-    "sql.js": "^1.17.0"
+    "nodemailer": "^10.6.7"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",

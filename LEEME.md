@@ -28,10 +28,22 @@ No requiere instalar MySQL, Java ni nada más. Tampoco toca Openbravo.
   se guardan los últimos 48). En Configuración se puede cambiar el intervalo y elegir una **carpeta extra**
   (por ejemplo, un disco externo o una carpeta de OneDrive) donde se copia cada respaldo.
 - **Una vez por semana:** Configuración → **Respaldar en pendrive…**.
+- Desde la versión 2.4 los respaldos se guardan **comprimidos** (`.db.gz`, cerca de un tercio del tamaño).
+  Los respaldos `.db` de versiones anteriores se siguen pudiendo restaurar.
 
 Para recuperar un respaldo: Configuración → **Restaurar un respaldo…** (solo administrador). Elija el archivo,
 revise la fecha de la última venta que muestra y confirme. Antes de reemplazar, el programa guarda una copia de los
-datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás restaurando esa copia.
+datos actuales (`..._antes-de-restaurar.db.gz`), así que se puede volver atrás restaurando esa copia.
+
+## Novedades de la versión 2.4 (más rápido con los años)
+
+- **Base de datos nueva por dentro:** el programa usa el SQLite que viene incluido en Electron. Antes, cada venta
+  reescribía el archivo de datos completo; ahora solo escribe lo que cambió. Con un año de ventas (unos 46 MB),
+  cada venta bajó de unos 106 ms a 1 ms, y ya no se pone más lento a medida que crecen los datos.
+- Cada venta queda escrita en el disco **antes** de confirmarse. Si el disco falla, la venta completa se deshace
+  y se avisa (no queda nada a medias).
+- **Respaldos comprimidos** (`.db.gz`): ocupan cerca de un tercio. Se revisan al guardarlos para detectar copias cortadas.
+- Los datos de versiones anteriores se abren solos, sin hacer nada.
 
 ## Novedades de la versión 2.3 (seguridad de la caja)
 
