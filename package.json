@@ -1,7 +1,7 @@
 {
   "name": "caja-luz",
   "productName": "CajaLuz",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Punto de venta para el negocio: ventas, stock, cierre de caja y reportes",
   "main": "src/main.js",
   "scripts": {

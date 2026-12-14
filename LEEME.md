@@ -1,11 +1,11 @@
 # CajaLuz: punto de venta
 
 Programa de escritorio para Windows con ventas, stock, cierre de caja y reportes.
-Versión 2.1.0.
+Versión 2.1.1.
 
 ## Instalar
 
-1. Copie `CajaLuz-Instalador-2.1.0.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
+1. Copie `CajaLuz-Instalador-2.1.1.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
 2. Si Windows muestra "Windows protegió su PC", haga clic en **Más información → Ejecutar de todas formas**.
    El aviso sale porque el programa no tiene firma digital comprada.
 3. Siga los pasos (Siguiente → Instalar → Terminar). No pide clave de administrador.
@@ -35,6 +35,9 @@ datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás re
 
 ## Novedades de la versión 2.1
 
+- **2.1.1:** se quitó la sección Clientes, la elección de cliente al vender y el fiado (cuenta corriente),
+  porque el local no registra clientes. Las ventas antiguas con cliente o fiado, si las hubiera, se siguen viendo en los reportes.
+
 - **Los datos no se pierden ni se duplican si falla el disco.** Si no se puede guardar (disco lleno, pendrive,
   antivirus), la venta igual queda hecha, aparece un aviso rojo arriba y el programa reintenta solo cada 15 segundos.
   Cada guardado se fuerza al disco antes de reemplazar el archivo, así un corte de luz no lo deja a medias.
@@ -61,7 +64,7 @@ datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás re
 0. **Administrador:** la primera vez el programa pide crear el usuario administrador, con un PIN de 4 a 8 números.
    Después, en **Configuración → Usuarios**, cree un usuario **Cajero** para cada persona que atiende.
    Hay tres roles:
-   - **Cajero:** Vender, Ventas del día, Caja y cierre y Clientes.
+   - **Cajero:** Vender, Ventas del día y Caja y cierre.
    - **Bodeguero:** Stock y Compras (recibir órdenes). No vende ni cambia precios.
    - **Administrador:** todo, incluidos productos, precios, promociones, reportes y configuración.
 
@@ -89,8 +92,7 @@ datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás re
 | Ver la historia de un producto | Productos → Movimientos | Muestra cada venta, entrada y ajuste, con el stock que quedó. |
 | Cerrar el día | Caja y cierre | Cuente el efectivo, escríbalo y presione **Cerrar caja e imprimir**. Se imprime el cierre (con quién abrió y cerró, ventas por cajero y productos vendidos) y se guarda un respaldo. |
 | Descuento | Vender | En cada línea (enlace **%** del producto) o a toda la venta (**Descuento**). Las promociones (3×2, % por categoría, precio mayorista) se aplican solas; no se suman con un descuento manual, se usa el mayor. |
-| Pagar con varios medios | Vender → **Mixto** | Reparta el total entre efectivo, débito, crédito, transferencia, vale o cuenta del cliente. |
-| Venta fiada | Vender → Cliente → medio **Cuenta** | Queda en la cuenta corriente del cliente, hasta su límite de crédito. El abono se registra en Clientes → Ver. |
+| Pagar con varios medios | Vender → **Mixto** | Reparta el total entre efectivo, débito, crédito, transferencia o vale. |
 | Devolución o cambio | Ventas del día → Ver → **Devolución o cambio** | Elija qué productos vuelven, si regresan al stock o son merma, y cómo se devuelve el dinero (efectivo, medio original o **vale** para un cambio). El vale se usa como medio de pago. |
 | Entrada o retiro de dinero | Caja y cierre | Registre ingresos (sencillo) y retiros (pago a un proveedor, gastos). Se descuentan del efectivo esperado. |
 | Varias bodegas | Stock → Bodegas / Traslado | Cada bodega tiene su stock. El traslado deja registro de quién, cuándo y cuánto. Se vende desde la bodega elegida en Configuración. |

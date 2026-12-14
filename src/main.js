@@ -160,7 +160,7 @@ setInterval(() => {
 }, 60000);
 
 // Funciones de la base de datos que la pantalla puede usar, según el rol.
-// Cajero: vende, abre y cierra la caja, ve lo vendido hoy, atiende clientes.
+// Cajero: vende, abre y cierra la caja y ve lo vendido hoy.
 // Bodeguero: stock, bodegas, tomas de inventario y recepción de compras.
 // Administrador: todo.
 const LECTURA_PRODUCTOS = ['obtenerConfig', 'buscarProductos', 'productoPorCodigo', 'productoPorId', 'categorias'];
@@ -168,7 +168,6 @@ const DEL_CAJERO = new Set([
   ...LECTURA_PRODUCTOS, 'productosParaVenta', 'calcularVenta',
   'cajaAbierta', 'resumenCaja', 'ventasDeCaja', 'obtenerVenta', 'ventasDelDia', 'buscarVentas', 'obtenerDevolucion',
   'movimientoCaja', 'consultarVale',
-  'listarClientes', 'fichaCliente', 'guardarCliente', 'registrarAbono',
 ]);
 const DEL_BODEGUERO = new Set([
   ...LECTURA_PRODUCTOS, 'movimientosProducto',
@@ -182,7 +181,6 @@ const DEL_ADMIN = new Set([
   'guardarConfig', 'guardarProducto', 'cajasRecientes',
   'reporteVentasPorDia', 'reporteVentasPorProducto', 'reporteInventario', 'reporteVentasPorPeriodo', 'reporteRanking',
   'reporteMargenCategoria', 'reporteRotacion', 'reporteVentasPorCajero', 'reporteMermas', 'reporteDevoluciones',
-  'cuentasPorCobrar',
   'listarUsuarios', 'guardarUsuario', 'guardarBodega',
   'listarPromociones', 'guardarPromocion',
   'guardarProveedor', 'fichaProveedor', 'crearOrden', 'cerrarOrden', 'sugeridoPorProveedor',
@@ -193,7 +191,7 @@ const PERMISOS = { admin: DEL_ADMIN, cajero: DEL_CAJERO, bodeguero: DEL_BODEGUER
 // Operaciones que quedan registradas con el usuario que las hizo (su primer argumento es un objeto).
 const CON_USUARIO = new Set([
   'entradaMercaderia', 'ajustarStock', 'trasladar', 'registrarMerma', 'iniciarToma',
-  'movimientoCaja', 'registrarAbono', 'crearOrden', 'recibirOrden',
+  'movimientoCaja', 'crearOrden', 'recibirOrden',
 ]);
 
 function exigirRol(...roles) {
@@ -252,15 +250,11 @@ ipcMain.handle('bd', (_e, metodo, args = []) =>
     if (metodo === 'cerrarToma') args = [args[0], { usuario_id: sesion.id }];
     if (esAdmin()) return bd[metodo](...args);
     if (sesion.rol === 'cajero') {
-      // El cajero solo ve el día de hoy y la caja abierta, y solo crea clientes sin crédito.
+      // El cajero solo ve el día de hoy y la caja abierta.
       if (metodo === 'ventasDelDia') args = [hoy()];
       if (metodo === 'resumenCaja' || metodo === 'ventasDeCaja') {
         const abierta = bd.cajaAbierta();
         if (!abierta || Number(args[0]) !== abierta.id) throw new Error('Solo el administrador puede ver cajas anteriores');
-      }
-      if (metodo === 'guardarCliente') {
-        if (args[0] && args[0].id) throw new Error('Solo el administrador puede modificar clientes');
-        args = [{ ...args[0], limite_credito: 0 }];
       }
       return sinCosto(bd[metodo](...args));
     }
@@ -357,6 +351,11 @@ function autorizacion(pinAdmin, obligatoria) {
 ipcMain.handle('vender', (_e, datos, pinAdmin) =>
   responder(() => {
     exigirRol('admin', 'cajero');
+    // El local no registra clientes: no hay ventas a nombre de un cliente ni fiado.
+    if ((datos.pagos || []).some((pg) => pg && pg.medio === 'cuenta') || datos.medio_pago === 'cuenta') {
+      throw new Error('El fiado no está habilitado');
+    }
+    datos = { ...datos, cliente_id: null };
     const items = (datos.items || []).map((it) => {
       // Solo el administrador puede vender a un precio distinto al de la lista.
       const { precio, ...resto } = it;
@@ -385,6 +384,7 @@ ipcMain.handle('anularVenta', (_e, id, motivo, pinAdmin) =>
 ipcMain.handle('devolver', (_e, datos, pinAdmin) =>
   responder(() => {
     exigirRol('admin', 'cajero');
+    if (datos && datos.medio === 'cuenta') throw new Error('El fiado no está habilitado');
     const autoriza = autorizacion(pinAdmin, true);
     return bd.devolver({ ...datos, usuario_id: sesion.id, autoriza_id: autoriza.id });
   })
