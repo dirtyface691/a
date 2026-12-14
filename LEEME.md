@@ -1,11 +1,11 @@
 # CajaLuz: punto de venta
 
 Programa de escritorio para Windows con ventas, stock, cierre de caja y reportes.
-Versión 2.0.0.
+Versión 2.1.0.
 
 ## Instalar
 
-1. Copie `CajaLuz-Instalador-2.0.0.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
+1. Copie `CajaLuz-Instalador-2.1.0.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
 2. Si Windows muestra "Windows protegió su PC", haga clic en **Más información → Ejecutar de todas formas**.
    El aviso sale porque el programa no tiene firma digital comprada.
 3. Siga los pasos (Siguiente → Instalar → Terminar). No pide clave de administrador.
@@ -32,6 +32,29 @@ No requiere instalar MySQL, Java ni nada más. Tampoco toca Openbravo.
 Para recuperar un respaldo: Configuración → **Restaurar un respaldo…** (solo administrador). Elija el archivo,
 revise la fecha de la última venta que muestra y confirme. Antes de reemplazar, el programa guarda una copia de los
 datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás restaurando esa copia.
+
+## Novedades de la versión 2.1
+
+- **Los datos no se pierden ni se duplican si falla el disco.** Si no se puede guardar (disco lleno, pendrive,
+  antivirus), la venta igual queda hecha, aparece un aviso rojo arriba y el programa reintenta solo cada 15 segundos.
+  Cada guardado se fuerza al disco antes de reemplazar el archivo, así un corte de luz no lo deja a medias.
+- **Datos dañados:** si `caja.db` no se puede leer, el programa lo deja aparte (`caja.db.danado-…`, no lo borra)
+  y ofrece recuperar el respaldo más reciente que sí sirva.
+- **Un solo computador a la vez:** si la carpeta de datos está en red u OneDrive y otro computador ya tiene CajaLuz
+  abierto con esos datos, el segundo no abre (así no se pisan las ventas). Si un equipo se apagó de golpe, se libera en 5 minutos.
+- **Revisión de los datos** al abrir y en Configuración: revisa que el stock, las ventas, los pagos y los vales cuadren,
+  y corrige sola el stock total si no coincide con las bodegas.
+- **Registro de cambios (auditoría)** en Reportes: quién cambió precios o costos, anuló ventas, hizo devoluciones,
+  abrió o cerró caja (con la diferencia), cambió usuarios o configuración, e ingresos con PIN incorrecto.
+- **Costo promedio ponderado** al recibir mercadería (o costo de la última compra, se elige en Configuración).
+  Cada movimiento de stock guarda el costo del momento (kardex valorizado).
+- **IVA:** el cierre de caja, las ventas del día y el reporte por día muestran el neto y el IVA (tasa en Configuración, 19 % por defecto).
+- **Stock negativo opcional:** en Configuración se puede impedir vender o mermar más de lo que hay.
+- Devoluciones: nunca devuelven más de lo pagado (aunque se devuelva de a poco) y no permiten devolver
+  en efectivo más de lo que hay en la caja. Un vale no se puede usar dos veces en la misma venta por sobre su saldo.
+- El cajero ya no ve costos en ninguna pantalla (tampoco dentro del detalle de una venta).
+- Errores inesperados quedan anotados en `Documentos\CajaLuz\errores.log`.
+- Diseño renovado: barra superior, categorías con color, tarjetas de productos, pedido y pantalla de ingreso.
 
 ## Primer uso
 

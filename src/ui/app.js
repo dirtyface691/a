@@ -1785,7 +1785,8 @@ function cifrasCaja(r) {
     ${r.egresos ? `<div><span>− Retiros y pagos</span><strong>${pesos(r.egresos)}</strong></div>` : ''}
     ${dev.porMedio.efectivo ? `<div><span>− Devoluciones en efectivo</span><strong>${pesos(dev.porMedio.efectivo)}</strong></div>` : ''}
     <div class="total-fila"><span>Efectivo esperado en caja</span><strong>${pesos(r.efectivoEsperado)}</strong></div>
-  </div>`;
+  </div>
+  ${r.iva ? `<p class="ayuda">Venta neta ${pesos(r.iva.neto + r.iva.iva)}: neto ${pesos(r.iva.neto)} + IVA ${String(r.iva.tasa).replace('.', ',')} % ${pesos(r.iva.iva)}</p>` : ''}`;
 }
 
 function listaMovimientosCaja(r) {
@@ -1940,7 +1941,8 @@ async function dibujarDia() {
       .join('') +
     dato(`Anuladas (${r.anuladas.cantidad})`, pesos(r.anuladas.total)) +
     (r.devoluciones.cantidad ? dato(`Devoluciones (${r.devoluciones.cantidad})`, `−${pesos(r.devoluciones.total)}`) + dato('Venta neta', pesos(r.totalNeto), 'destacado') : '') +
-    (r.descuentos ? dato('Descuentos dados', pesos(r.descuentos)) : '');
+    (r.descuentos ? dato('Descuentos dados', pesos(r.descuentos)) : '') +
+    (r.iva ? dato(`IVA incluido (${String(r.iva.tasa).replace('.', ',')} %)`, pesos(r.iva.iva)) : '');
   $('#d-ventas tbody').innerHTML = r.ventas.length
     ? r.ventas
         .map(
@@ -2610,6 +2612,8 @@ const REPORTES = {
       { titulo: 'Total', num: true, texto: (f) => pesos(f.total), csv: (f) => f.total },
       { titulo: 'Devoluciones', num: true, texto: (f) => pesos(f.devoluciones), csv: (f) => f.devoluciones },
       { titulo: 'Neto', num: true, texto: (f) => pesos(f.neto), csv: (f) => f.neto },
+      { titulo: 'Neto sin IVA', num: true, texto: (f) => pesos(f.neto_sin_iva), csv: (f) => f.neto_sin_iva },
+      { titulo: 'IVA', num: true, texto: (f) => pesos(f.iva), csv: (f) => f.iva },
     ],
     resumen: (filas) => {
       const total = filas.reduce((s, f) => s + f.total, 0);
@@ -2617,6 +2621,7 @@ const REPORTES = {
       return [
         ['Total vendido', pesos(total)],
         ['Venta neta (menos devoluciones)', pesos(filas.reduce((s, f) => s + f.neto, 0))],
+        ['IVA débito estimado', pesos(filas.reduce((s, f) => s + f.iva, 0))],
         ['N° de ventas', ventas],
         ['Venta promedio', pesos(ventas ? total / ventas : 0)],
         ['Promedio por día', pesos(filas.length ? total / filas.length : 0)],
@@ -2804,6 +2809,23 @@ Object.assign(REPORTES, {
     ],
     resumen: (filas) => [['Registros', filas.length], ['Pérdida a costo', pesos(filas.reduce((s, f) => s + f.valor, 0))]],
   },
+  auditoria: {
+    titulo: 'Registro de cambios',
+    fechas: true,
+    cargar: (d, h) => llamar('reporteAuditoria', d, h),
+    columnas: [
+      { titulo: 'Fecha', texto: (f) => fechaHora(f.fecha) },
+      { titulo: 'Usuario', texto: (f) => f.usuario || '' },
+      { titulo: 'Acción', texto: (f) => f.accion },
+      { titulo: 'Detalle', texto: (f) => f.detalle || '' },
+    ],
+    resumen: (filas) => [
+      ['Registros', filas.length],
+      ['Anulaciones', filas.filter((f) => f.accion === 'Venta anulada').length],
+      ['Cambios de precio', filas.filter((f) => /precio/i.test(f.detalle) && f.accion.startsWith('Producto') || f.accion === 'Precio cambiado en venta').length],
+      ['PIN incorrectos', filas.filter((f) => f.accion === 'PIN incorrecto').length],
+    ],
+  },
   cobrar: {
     titulo: 'Cuentas por cobrar',
     fechas: false,
@@ -2875,7 +2897,7 @@ alMostrar.reportes = async () => {
 // ------------------------------------------------------------------
 // CONFIGURACIÓN
 // ------------------------------------------------------------------
-const CASILLAS = ['imprimir_al_vender', 'imprimir_sin_preguntar'];
+const CASILLAS = ['imprimir_al_vender', 'imprimir_sin_preguntar', 'permitir_stock_negativo'];
 
 alMostrar.config = async () => {
   await cargarConfig();
@@ -2918,6 +2940,30 @@ $('#cfg-form').addEventListener('submit', async (e) => {
   }
 });
 $('#cfg-abrir').addEventListener('click', () => window.caja.abrirCarpetaDatos());
+$('#cfg-revisar').addEventListener('click', async () => {
+  try {
+    const r = await llamar('repararIntegridad');
+    const lista = r.problemas.map((p) => `<li>${esc(p.detalle)}</li>`).join('');
+    $('#cfg-integridad').innerHTML = r.ok
+      ? `<p class="integridad-ok">Todo cuadra.${r.reparados ? ` Se corrigió el stock total de ${r.reparados} productos.` : ''}</p>`
+      : `<p class="integridad-mal">Hay datos que revisar:</p><ul class="ayuda">${lista}</ul>`;
+  } catch (err) {
+    error(err);
+  }
+});
+
+// Si el disco falla (lleno, pendrive, antivirus), el programa sigue funcionando y avisa en rojo
+// hasta que pueda guardar.
+setInterval(async () => {
+  try {
+    const e = await window.caja.estadoDatos();
+    const el = $('#alerta-disco');
+    el.hidden = !e.pendiente;
+    if (e.pendiente) el.textContent = `Atención: los últimos cambios aún no se pudieron guardar en el disco (${e.error}). No cierre el programa; se reintenta solo.`;
+  } catch {
+    /* sin respuesta: se intenta de nuevo */
+  }
+}, 10000);
 $('#cfg-extra-elegir').addEventListener('click', async () => {
   const r = await window.caja.elegirCarpeta();
   if (r.ok) $('#cfg-extra').value = r.valor;

@@ -4,7 +4,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { BaseDatos } = require('./db');
+const { BaseDatos, tomarBloqueo } = require('./db');
 
 // Fechas, números y menús en español de Chile.
 app.commandLine.appendSwitch('lang', 'es-CL');
@@ -13,6 +13,23 @@ let ventana = null;
 let bd = null;
 // Usuario que ingresó con su PIN. Los permisos se revisan aquí, no en la pantalla.
 let sesion = null;
+// Bloqueo del archivo de datos (para que dos computadores no lo usen a la vez).
+let bloqueo = null;
+
+// Registro de errores inesperados, para poder revisar qué pasó.
+function registrarError(origen, e) {
+  try {
+    const linea = `[${new Date().toISOString()}] ${origen}: ${e && e.stack ? e.stack : e}\n`;
+    const archivo = path.join(carpetaDatos(), 'errores.log');
+    fs.mkdirSync(path.dirname(archivo), { recursive: true });
+    if (fs.existsSync(archivo) && fs.statSync(archivo).size > 2 * 1024 * 1024) fs.renameSync(archivo, archivo + '.1');
+    fs.appendFileSync(archivo, linea);
+  } catch {
+    /* no hay dónde anotar */
+  }
+}
+process.on('uncaughtException', (e) => registrarError('uncaughtException', e));
+process.on('unhandledRejection', (e) => registrarError('unhandledRejection', e));
 
 // Solo una ventana del programa a la vez: si ya está abierto, se trae al frente.
 const tieneElBloqueo = app.requestSingleInstanceLock();
@@ -53,6 +70,37 @@ function borrarAntiguos(carpeta, guardar) {
   }
 }
 
+// Copia un archivo y revisa que la copia quedó completa (un pendrive lleno o desconectado deja copias cortadas).
+function copiarVerificando(origen, destino) {
+  fs.copyFileSync(origen, destino);
+  const a = fs.statSync(origen).size;
+  const b = fs.statSync(destino).size;
+  if (a !== b) {
+    try {
+      fs.unlinkSync(destino);
+    } catch {
+      /* nada */
+    }
+    throw new Error(`La copia en ${destino} quedó incompleta`);
+  }
+}
+
+// Busca el respaldo más reciente (para recuperar datos dañados).
+function respaldosDisponibles() {
+  const carpetas = [carpetaRespaldos(), path.join(carpetaRespaldos(), 'Automaticos')];
+  const lista = [];
+  for (const c of carpetas) {
+    try {
+      for (const f of fs.readdirSync(c)) {
+        if (/^CajaLuz_.*\.db$/.test(f)) lista.push(path.join(c, f));
+      }
+    } catch {
+      /* la carpeta no existe */
+    }
+  }
+  return lista.sort((x, y) => fs.statSync(y).mtimeMs - fs.statSync(x).mtimeMs);
+}
+
 // Copia la base de datos a la carpeta de respaldos y borra los más antiguos.
 // Si hay una carpeta extra (pendrive, OneDrive, Google Drive), también deja una copia ahí.
 function respaldar(motivo, destino) {
@@ -64,19 +112,19 @@ function respaldar(motivo, destino) {
   if (destino) {
     fs.mkdirSync(destino, { recursive: true });
     const archivo = path.join(destino, nombre);
-    fs.copyFileSync(bd.archivo, archivo);
+    copiarVerificando(bd.archivo, archivo);
     return archivo;
   }
   // Los respaldos periódicos van aparte para no desplazar a los de apertura y cierre.
   const carpeta = motivo === 'auto' ? path.join(carpetaRespaldos(), 'Automaticos') : carpetaRespaldos();
   fs.mkdirSync(carpeta, { recursive: true });
   const archivo = path.join(carpeta, nombre);
-  fs.copyFileSync(bd.archivo, archivo);
+  copiarVerificando(bd.archivo, archivo);
   borrarAntiguos(carpeta, motivo === 'auto' ? 48 : guardar);
   if (cfg.carpeta_respaldo_extra && motivo !== 'auto') {
     try {
       fs.mkdirSync(cfg.carpeta_respaldo_extra, { recursive: true });
-      fs.copyFileSync(bd.archivo, path.join(cfg.carpeta_respaldo_extra, nombre));
+      copiarVerificando(bd.archivo, path.join(cfg.carpeta_respaldo_extra, nombre));
       borrarAntiguos(cfg.carpeta_respaldo_extra, guardar);
     } catch (e) {
       console.error('No se pudo copiar a la carpeta extra de respaldos:', e.message);
@@ -84,6 +132,18 @@ function respaldar(motivo, destino) {
   }
   return archivo;
 }
+
+// Cada 15 segundos: si un guardado falló (disco lleno, pendrive, antivirus), se reintenta.
+// Cada minuto se renueva el bloqueo de los datos.
+setInterval(() => {
+  if (bd && bd.pendienteGuardar) {
+    const e = bd.estadoGuardado();
+    if (e.pendiente) registrarError('guardar', e.error);
+  }
+}, 15000);
+setInterval(() => {
+  if (bloqueo) bloqueo.renovar();
+}, 60000);
 
 // Respaldo automático cada cierto tiempo mientras el programa está abierto.
 let ultimoAuto = Date.now();
@@ -126,6 +186,7 @@ const DEL_ADMIN = new Set([
   'listarUsuarios', 'guardarUsuario', 'guardarBodega',
   'listarPromociones', 'guardarPromocion',
   'guardarProveedor', 'fichaProveedor', 'crearOrden', 'cerrarOrden', 'sugeridoPorProveedor',
+  'reporteAuditoria', 'reporteKardex', 'verificarIntegridad', 'repararIntegridad', 'desglosarIVA',
 ]);
 const PERMISOS = { admin: DEL_ADMIN, cajero: DEL_CAJERO, bodeguero: DEL_BODEGUERO };
 
@@ -148,12 +209,16 @@ function exigirSesion() {
   if (!sesion) throw new Error('Debe ingresar con su usuario');
 }
 
-// El cajero no ve los costos de los productos.
+// El cajero no ve los costos de los productos (tampoco dentro de una venta o su detalle).
 function sinCosto(valor) {
   if (Array.isArray(valor)) return valor.map(sinCosto);
-  if (valor && typeof valor === 'object' && 'costo' in valor) {
-    const { costo, ...resto } = valor;
-    return resto;
+  if (valor && typeof valor === 'object') {
+    const limpio = {};
+    for (const [k, v] of Object.entries(valor)) {
+      if (k === 'costo' || k === 'costo_estimado' || k === 'ganancia' || k === 'valor_costo') continue;
+      limpio[k] = v && typeof v === 'object' ? sinCosto(v) : v;
+    }
+    return limpio;
   }
   return valor;
 }
@@ -165,12 +230,19 @@ function hoy() {
 }
 
 function responder(fn) {
+  // Lo que se haga en esta llamada queda en la auditoría a nombre del usuario que ingresó.
+  if (bd) bd.usuarioActual = sesion ? sesion.id : null;
   try {
     return { ok: true, valor: fn() };
   } catch (e) {
-    return { ok: false, error: e.message };
+    // Los avisos normales ("PIN incorrecto", "No hay stock") son Error; lo demás es un fallo del programa.
+    if (!(e instanceof Error) || e.constructor !== Error) registrarError('operación', e);
+    return { ok: false, error: e && e.message ? e.message : String(e) };
   }
 }
+
+// Estado del guardado en disco: la pantalla muestra un aviso si hay datos sin guardar.
+ipcMain.handle('estadoDatos', () => (bd ? bd.estadoGuardado() : { pendiente: false, error: '' }));
 
 ipcMain.handle('bd', (_e, metodo, args = []) =>
   responder(() => {
@@ -239,7 +311,14 @@ ipcMain.handle('usuariosIngreso', () =>
 
 ipcMain.handle('ingresar', (_e, usuarioId, pin) =>
   responder(() => {
-    sesion = conPin(() => bd.verificarPin(usuarioId, pin));
+    try {
+      sesion = conPin(() => bd.verificarPin(usuarioId, pin));
+    } catch (e) {
+      const u = bd.listarUsuarios().find((x) => x.id === Number(usuarioId));
+      bd.registrarAuditoria('PIN incorrecto', u ? `Intento de ingreso de "${u.nombre}"` : 'Usuario desconocido', null);
+      throw e;
+    }
+    bd.registrarAuditoria('Ingreso', `"${sesion.nombre}" entró al programa`, sesion.id);
     return sesion;
   })
 );
@@ -347,6 +426,7 @@ ipcMain.handle('restaurarRespaldo', async () => {
   });
   if (r.canceled || !r.filePaths[0]) return { ok: false, error: 'cancelado' };
   const elegido = r.filePaths[0];
+  if (!bd) return { ok: false, error: 'Los datos no están abiertos' };
   if (path.resolve(elegido) === path.resolve(bd.archivo)) {
     return { ok: false, error: 'Ese es el archivo de datos actual. Elija un respaldo.' };
   }
@@ -372,6 +452,7 @@ ipcMain.handle('restaurarRespaldo', async () => {
       (cajaAbierta ? '\n\nOjo: hay una caja abierta en este momento.' : ''),
   });
   if (c.response !== 1) return { ok: false, error: 'cancelado' };
+  bd.registrarAuditoria('Respaldo restaurado', `Se reemplazaron los datos por ${path.basename(elegido)}`, sesion && sesion.id);
   let copia;
   try {
     copia = respaldar('antes-de-restaurar');
@@ -529,28 +610,105 @@ function crearVentana() {
 app.whenReady().then(async () => {
   if (!tieneElBloqueo) return;
   Menu.setApplicationMenu(null);
+  const carpeta = carpetaDatos();
+  const archivo = path.join(carpeta, 'caja.db');
   try {
-    const carpeta = carpetaDatos();
     fs.mkdirSync(carpeta, { recursive: true });
-    bd = await BaseDatos.abrir(path.join(carpeta, 'caja.db'));
-    respaldar('inicio');
+    bloqueo = tomarBloqueo(archivo);
+    try {
+      bd = await BaseDatos.abrir(archivo);
+    } catch (e) {
+      if (e.code !== 'DANADA') throw e;
+      bd = await recuperarDatosDanados(archivo, e);
+      if (!bd) {
+        bloqueo.soltar();
+        app.exit(1);
+        return;
+      }
+    }
+    // Revisión al abrir: lo que se puede corregir sin inventar datos se corrige y queda en la auditoría.
+    try {
+      const r = bd.repararIntegridad();
+      if (!r.ok) registrarError('integridad', r.problemas.map((p) => p.detalle).join(' | '));
+    } catch (e) {
+      registrarError('integridad', e);
+    }
+    try {
+      respaldar('inicio');
+    } catch (e) {
+      registrarError('respaldo al iniciar', e);
+    }
   } catch (e) {
-    dialog.showErrorBox('CajaLuz no pudo abrir los datos', String(e && e.stack ? e.stack : e));
+    registrarError('inicio', e);
+    if (bloqueo && e.code !== 'BLOQUEADO') bloqueo.soltar();
+    dialog.showErrorBox(
+      'CajaLuz no pudo abrir los datos',
+      e.code === 'BLOQUEADO' ? e.message : String(e && e.stack ? e.stack : e)
+    );
     app.exit(1);
     return;
   }
   crearVentana();
 });
 
+// El archivo de datos no se pudo leer: se guarda aparte (no se borra) y se ofrece el respaldo más reciente.
+async function recuperarDatosDanados(archivo, error) {
+  const respaldos = respaldosDisponibles();
+  let elegido = null;
+  let info = null;
+  for (const r of respaldos) {
+    try {
+      info = await BaseDatos.revisarRespaldo(r);
+      elegido = r;
+      break;
+    } catch {
+      /* ese respaldo tampoco sirve: se prueba el anterior */
+    }
+  }
+  if (!elegido) {
+    dialog.showErrorBox(
+      'Los datos de CajaLuz están dañados',
+      `${error.message}.\n\nNo se encontró un respaldo que sirva en ${carpetaRespaldos()}. ` +
+        'Si tiene un respaldo en un pendrive, cópielo a esa carpeta y vuelva a abrir el programa.'
+    );
+    return null;
+  }
+  const fecha = info.ultimaVenta ? info.ultimaVenta.replace('T', ' ').slice(0, 16) : 'sin ventas';
+  const c = dialog.showMessageBoxSync({
+    type: 'error',
+    buttons: ['Salir', 'Recuperar el respaldo'],
+    defaultId: 1,
+    cancelId: 0,
+    title: 'Los datos de CajaLuz están dañados',
+    message: 'El archivo de datos no se puede leer. ¿Recuperar el respaldo más reciente?',
+    detail:
+      `${error.message}.\n\nRespaldo: ${path.basename(elegido)}\n${info.productos} productos · ${info.ventas} ventas · ` +
+      `última venta: ${fecha}\n\nEl archivo dañado no se borra: queda guardado aparte por si se necesita.`,
+  });
+  if (c !== 1) return null;
+  const marca = new Date().toISOString().replace(/[:.]/g, '-');
+  fs.renameSync(archivo, `${archivo}.danado-${marca}`);
+  fs.copyFileSync(elegido, archivo);
+  const nueva = await BaseDatos.abrir(archivo);
+  nueva.registrarAuditoria('Datos recuperados', `El archivo estaba dañado (${error.message}). Se recuperó ${path.basename(elegido)}`);
+  return nueva;
+}
+
 app.on('window-all-closed', () => {
   if (bd) {
     try {
       respaldar('salida');
+    } catch (e) {
+      registrarError('respaldo al salir', e);
+    }
+    try {
       bd.cerrar();
     } catch (e) {
+      registrarError('guardar al salir', e);
       dialog.showErrorBox('Error al guardar', e.message);
     }
     bd = null;
   }
+  if (bloqueo) bloqueo.soltar();
   app.quit();
 });

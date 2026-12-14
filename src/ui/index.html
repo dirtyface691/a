@@ -469,6 +469,9 @@
           <optgroup label="Clientes">
             <option value="cobrar">Cuentas por cobrar (fiado)</option>
           </optgroup>
+          <optgroup label="Control">
+            <option value="auditoria">Registro de cambios (auditoría)</option>
+          </optgroup>
         </select>
         <label class="r-fechas">Desde <input id="r-desde" type="date"></label>
         <label class="r-fechas">Hasta <input id="r-hasta" type="date"></label>
@@ -510,6 +513,14 @@
           <h2>Inventario</h2>
           <label>Bodega de venta (de aquí se descuentan las ventas) <select name="bodega_venta" id="cfg-bodega"></select></label>
           <label>Avisar los vencimientos con cuántos días de anticipación <input name="dias_aviso_vencimiento" type="number" min="0" max="365"></label>
+          <label class="check"><input name="permitir_stock_negativo" type="checkbox"> Permitir vender aunque el sistema diga que no hay stock</label>
+          <label>Cómo calcular el costo de los productos al recibir mercadería
+            <select name="metodo_costo">
+              <option value="promedio">Costo promedio ponderado (recomendado)</option>
+              <option value="ultimo">Costo de la última compra</option>
+            </select></label>
+          <h2>Impuestos</h2>
+          <label>Tasa de IVA incluida en los precios (%) <input name="tasa_iva" type="number" min="0" max="50" step="0.1"></label>
           <div class="pie-acciones"><button type="submit" class="primario">Guardar configuración</button></div>
         </form>
         <div class="tarjeta">
@@ -524,6 +535,13 @@
             <button id="cfg-respaldar" class="primario">Respaldar en pendrive…</button>
           </div>
           <p class="ayuda" id="cfg-version"></p>
+        </div>
+        <div class="tarjeta">
+          <h2>Revisión de los datos</h2>
+          <p class="ayuda">Revisa que el stock, las ventas, los pagos y los vales cuadren. Se hace sola cada vez
+            que se abre el programa; aquí puede hacerla cuando quiera.</p>
+          <div id="cfg-integridad"></div>
+          <div class="pie-acciones"><button id="cfg-revisar" class="secundario">Revisar ahora</button></div>
         </div>
         <div class="tarjeta">
           <h2>Usuarios</h2>
@@ -628,6 +646,7 @@
   </dialog>
 
   <div id="aviso" class="aviso" hidden></div>
+  <div id="alerta-disco" class="alerta-disco" hidden></div>
 
   <script src="formato.js"></script>
   <script src="app.js"></script>

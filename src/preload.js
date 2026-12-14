@@ -23,4 +23,5 @@ contextBridge.exposeInMainWorld('caja', {
   imprimir: (html) => ipcRenderer.invoke('imprimir', html),
   exportarCSV: (nombre, texto) => ipcRenderer.invoke('exportarCSV', nombre, texto),
   importarCSV: () => ipcRenderer.invoke('importarCSV'),
+  estadoDatos: () => ipcRenderer.invoke('estadoDatos'),
 });
