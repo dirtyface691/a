@@ -1,0 +1,4 @@
+node_modules/
+dist/
+CajaLuz-win32-x64/
+*.db

@@ -1,0 +1,645 @@
+'use strict';
+// Núcleo de CajaLuz: base de datos SQLite (sql.js) y reglas del negocio.
+// No depende de Electron, así se puede probar con `npm test`.
+
+const fs = require('fs');
+const path = require('path');
+const initSqlJs = require('sql.js');
+
+const ESQUEMA = `
+CREATE TABLE IF NOT EXISTS config (
+  clave TEXT PRIMARY KEY,
+  valor TEXT
+);
+CREATE TABLE IF NOT EXISTS productos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  codigo TEXT UNIQUE,
+  nombre TEXT NOT NULL,
+  categoria TEXT DEFAULT '',
+  precio INTEGER NOT NULL DEFAULT 0,
+  costo INTEGER NOT NULL DEFAULT 0,
+  stock REAL NOT NULL DEFAULT 0,
+  stock_minimo REAL NOT NULL DEFAULT 0,
+  activo INTEGER NOT NULL DEFAULT 1,
+  creado TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_productos_nombre ON productos(nombre);
+CREATE TABLE IF NOT EXISTS cajas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  apertura TEXT NOT NULL,
+  cierre TEXT,
+  monto_inicial INTEGER NOT NULL DEFAULT 0,
+  efectivo_contado INTEGER,
+  notas TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ventas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fecha TEXT NOT NULL,
+  caja_id INTEGER NOT NULL REFERENCES cajas(id),
+  total INTEGER NOT NULL,
+  medio_pago TEXT NOT NULL,
+  pago_con INTEGER NOT NULL DEFAULT 0,
+  vuelto INTEGER NOT NULL DEFAULT 0,
+  anulada INTEGER NOT NULL DEFAULT 0,
+  motivo_anulacion TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ventas_fecha ON ventas(fecha);
+CREATE INDEX IF NOT EXISTS idx_ventas_caja ON ventas(caja_id);
+CREATE TABLE IF NOT EXISTS venta_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  venta_id INTEGER NOT NULL REFERENCES ventas(id),
+  producto_id INTEGER REFERENCES productos(id),
+  codigo TEXT,
+  nombre TEXT NOT NULL,
+  cantidad REAL NOT NULL,
+  precio INTEGER NOT NULL,
+  subtotal INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_items_venta ON venta_items(venta_id);
+CREATE INDEX IF NOT EXISTS idx_items_producto ON venta_items(producto_id);
+CREATE TABLE IF NOT EXISTS movimientos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fecha TEXT NOT NULL,
+  producto_id INTEGER NOT NULL REFERENCES productos(id),
+  tipo TEXT NOT NULL,
+  cantidad REAL NOT NULL,
+  stock_resultante REAL NOT NULL,
+  referencia TEXT DEFAULT '',
+  nota TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_mov_producto ON movimientos(producto_id, fecha);
+CREATE INDEX IF NOT EXISTS idx_mov_referencia ON movimientos(referencia);
+`;
+
+const CONFIG_INICIAL = {
+  nombre_negocio: 'Mi Negocio',
+  direccion: '',
+  telefono: '',
+  rut: '',
+  mensaje_comprobante: 'Gracias por su compra',
+  impresora: '',
+  imprimir_sin_preguntar: '0',
+  imprimir_al_vender: '1',
+  carpeta_respaldos: '',
+  respaldos_a_guardar: '60',
+};
+
+const MEDIOS_PAGO = ['efectivo', 'debito', 'credito', 'transferencia'];
+
+function ahora() {
+  // Hora local en formato ISO sin zona: "2026-12-14T15:04:05"
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function entero(valor, campo) {
+  const n = Number(valor);
+  if (!Number.isFinite(n) || !Number.isInteger(n)) throw new Error(`${campo}: debe ser un número entero`);
+  return n;
+}
+
+function numero(valor, campo) {
+  const n = Number(valor);
+  if (!Number.isFinite(n)) throw new Error(`${campo}: debe ser un número`);
+  return Math.round(n * 1000) / 1000;
+}
+
+// Lee un CSV respetando comillas: "Queso, gouda" es una sola celda y "" es una comilla.
+// Detecta el separador (; o ,) en la primera línea. Cada fila guarda su número de línea.
+function leerCSV(texto) {
+  const primera = texto.split(/\r?\n/, 1)[0].replace(/"[^"]*"/g, '');
+  const sep = (primera.match(/;/g) || []).length >= (primera.match(/,/g) || []).length ? ';' : ',';
+  const filas = [];
+  let fila = [];
+  let celda = '';
+  let comillas = false;
+  let linea = 1;
+  let inicioFila = 1;
+  const cerrarFila = () => {
+    fila.push(celda);
+    if (fila.some((c) => c.trim() !== '')) {
+      fila.linea = inicioFila;
+      filas.push(fila);
+    }
+    fila = [];
+    celda = '';
+  };
+  for (let i = 0; i < texto.length; i++) {
+    const ch = texto[i];
+    if (comillas) {
+      if (ch === '"') {
+        if (texto[i + 1] === '"') {
+          celda += '"';
+          i++;
+        } else {
+          comillas = false;
+        }
+      } else {
+        if (ch === '\n') linea++;
+        celda += ch;
+      }
+    } else if (ch === '"' && celda.trim() === '') {
+      celda = '';
+      comillas = true;
+    } else if (ch === sep) {
+      fila.push(celda);
+      celda = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && texto[i + 1] === '\n') i++;
+      cerrarFila();
+      linea++;
+      inicioFila = linea;
+    } else {
+      celda += ch;
+    }
+  }
+  if (celda !== '' || fila.length) cerrarFila();
+  return filas;
+}
+
+// Convierte un número escrito en una planilla chilena o con punto decimal:
+// "1.990" y "$ 1.990" -> 1990 (punto de miles), "1,5" -> 1.5, "1.234,5" -> 1234.5, "1.5" -> 1.5.
+function numeroCSV(valor) {
+  let t = String(valor ?? '').replace(/[$\s]/g, '');
+  if (t === '') return 0;
+  if (t.includes(',')) {
+    t = t.replace(/\./g, '').replace(',', '.');
+  } else if (/^-?\d{1,3}(\.\d{3})+$/.test(t)) {
+    t = t.replace(/\./g, '');
+  }
+  const n = Number(t);
+  if (!Number.isFinite(n)) throw new Error(`"${valor}" no es un número`);
+  return n;
+}
+
+class BaseDatos {
+  static async abrir(archivo) {
+    const SQL = await initSqlJs({
+      locateFile: (f) => path.join(path.dirname(require.resolve('sql.js')), f),
+    });
+    const existe = fs.existsSync(archivo);
+    const db = existe ? new SQL.Database(fs.readFileSync(archivo)) : new SQL.Database();
+    const bd = new BaseDatos(db, archivo);
+    bd._iniciar();
+    if (!existe) bd.guardar();
+    return bd;
+  }
+
+  constructor(db, archivo) {
+    this.db = db;
+    this.archivo = archivo;
+  }
+
+  _iniciar() {
+    this.db.run('PRAGMA foreign_keys = ON;');
+    this.db.exec(ESQUEMA);
+    for (const [clave, valor] of Object.entries(CONFIG_INICIAL)) {
+      this.db.run('INSERT OR IGNORE INTO config (clave, valor) VALUES (?, ?)', [clave, valor]);
+    }
+  }
+
+  // Guarda en disco de forma segura: primero a un archivo temporal y luego lo reemplaza.
+  guardar() {
+    fs.mkdirSync(path.dirname(this.archivo), { recursive: true });
+    const tmp = this.archivo + '.tmp';
+    fs.writeFileSync(tmp, Buffer.from(this.db.export()));
+    fs.renameSync(tmp, this.archivo);
+  }
+
+  cerrar() {
+    this.guardar();
+    this.db.close();
+  }
+
+  // ---------- utilidades SQL ----------
+  todos(sql, params = []) {
+    const st = this.db.prepare(sql);
+    try {
+      st.bind(params);
+      const filas = [];
+      while (st.step()) filas.push(st.getAsObject());
+      return filas;
+    } finally {
+      st.free();
+    }
+  }
+
+  uno(sql, params = []) {
+    return this.todos(sql, params)[0] || null;
+  }
+
+  ejecutar(sql, params = []) {
+    this.db.run(sql, params);
+  }
+
+  ultimoId() {
+    return this.uno('SELECT last_insert_rowid() AS id').id;
+  }
+
+  // Ejecuta varias operaciones como una sola: o se guardan todas o ninguna.
+  transaccion(fn) {
+    this.db.run('BEGIN');
+    try {
+      const r = fn();
+      this.db.run('COMMIT');
+      this.guardar();
+      return r;
+    } catch (e) {
+      this.db.run('ROLLBACK');
+      throw e;
+    }
+  }
+
+  // ---------- configuración ----------
+  obtenerConfig() {
+    const cfg = {};
+    for (const f of this.todos('SELECT clave, valor FROM config')) cfg[f.clave] = f.valor;
+    return cfg;
+  }
+
+  guardarConfig(valores) {
+    return this.transaccion(() => {
+      for (const [clave, valor] of Object.entries(valores)) {
+        if (!(clave in CONFIG_INICIAL)) throw new Error(`Opción desconocida: ${clave}`);
+        this.ejecutar('INSERT OR REPLACE INTO config (clave, valor) VALUES (?, ?)', [clave, String(valor ?? '')]);
+      }
+      return this.obtenerConfig();
+    });
+  }
+
+  // ---------- productos ----------
+  buscarProductos(texto = '', { incluirInactivos = false, limite = 200 } = {}) {
+    const t = String(texto).trim();
+    const filtroActivo = incluirInactivos ? '' : 'AND activo = 1';
+    if (!t) {
+      return this.todos(`SELECT * FROM productos WHERE 1=1 ${filtroActivo} ORDER BY nombre LIMIT ?`, [limite]);
+    }
+    const like = `%${t.replace(/[%_]/g, (c) => '\\' + c)}%`;
+    return this.todos(
+      `SELECT * FROM productos
+       WHERE (codigo = ? OR nombre LIKE ? ESCAPE '\\' OR codigo LIKE ? ESCAPE '\\') ${filtroActivo}
+       ORDER BY (codigo = ?) DESC, nombre LIMIT ?`,
+      [t, like, like, t, limite]
+    );
+  }
+
+  productoPorCodigo(codigo) {
+    return this.uno('SELECT * FROM productos WHERE codigo = ? AND activo = 1', [String(codigo).trim()]);
+  }
+
+  productoPorId(id) {
+    return this.uno('SELECT * FROM productos WHERE id = ?', [id]);
+  }
+
+  guardarProducto(datos) {
+    const nombre = String(datos.nombre || '').trim();
+    if (!nombre) throw new Error('El producto necesita un nombre');
+    const codigo = String(datos.codigo || '').trim() || null;
+    const precio = entero(datos.precio ?? 0, 'Precio');
+    const costo = entero(datos.costo ?? 0, 'Costo');
+    if (precio < 0 || costo < 0) throw new Error('El precio y el costo no pueden ser negativos');
+    const stockMinimo = numero(datos.stock_minimo ?? 0, 'Stock mínimo');
+    const categoria = String(datos.categoria || '').trim();
+    const activo = datos.activo === undefined ? 1 : datos.activo ? 1 : 0;
+    const id = datos.id ? Number(datos.id) : null;
+
+    if (codigo) {
+      const otro = this.uno('SELECT id, nombre FROM productos WHERE codigo = ?', [codigo]);
+      if (otro && otro.id !== id) throw new Error(`El código ${codigo} ya lo usa "${otro.nombre}"`);
+    }
+
+    return this.transaccion(() => {
+      if (id) {
+        this.ejecutar(
+          `UPDATE productos SET codigo=?, nombre=?, categoria=?, precio=?, costo=?, stock_minimo=?, activo=? WHERE id=?`,
+          [codigo, nombre, categoria, precio, costo, stockMinimo, activo, id]
+        );
+        return this.productoPorId(id);
+      }
+      const stockInicial = numero(datos.stock ?? 0, 'Stock inicial');
+      this.ejecutar(
+        `INSERT INTO productos (codigo, nombre, categoria, precio, costo, stock, stock_minimo, activo, creado)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+        [codigo, nombre, categoria, precio, costo, stockMinimo, activo, ahora()]
+      );
+      const nuevoId = this.ultimoId();
+      if (stockInicial !== 0) this._mover(nuevoId, 'inicial', stockInicial, '', 'Stock inicial');
+      return this.productoPorId(nuevoId);
+    });
+  }
+
+  // Cambia el stock y deja el registro en movimientos. Debe llamarse dentro de una transacción.
+  _mover(productoId, tipo, cantidad, referencia = '', nota = '') {
+    const p = this.uno('SELECT stock FROM productos WHERE id = ?', [productoId]);
+    if (!p) throw new Error('Producto no encontrado');
+    const nuevo = Math.round((p.stock + cantidad) * 1000) / 1000;
+    this.ejecutar('UPDATE productos SET stock = ? WHERE id = ?', [nuevo, productoId]);
+    this.ejecutar(
+      `INSERT INTO movimientos (fecha, producto_id, tipo, cantidad, stock_resultante, referencia, nota)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [ahora(), productoId, tipo, cantidad, nuevo, referencia, nota]
+    );
+    return nuevo;
+  }
+
+  // Entrada de mercadería: suma stock. Opcionalmente actualiza el costo.
+  entradaMercaderia({ referencia = '', nota = '', items }) {
+    if (!Array.isArray(items) || items.length === 0) throw new Error('Agregue al menos un producto');
+    return this.transaccion(() => {
+      for (const it of items) {
+        const cantidad = numero(it.cantidad, 'Cantidad');
+        if (cantidad <= 0) throw new Error('La cantidad de una entrada debe ser mayor que cero');
+        this._mover(it.producto_id, 'entrada', cantidad, String(referencia).trim(), nota);
+        if (it.costo !== undefined && it.costo !== '' && it.costo !== null) {
+          this.ejecutar('UPDATE productos SET costo = ? WHERE id = ?', [entero(it.costo, 'Costo'), it.producto_id]);
+        }
+      }
+      return { ok: true, items: items.length };
+    });
+  }
+
+  // Ajuste por inventario: deja el stock en la cantidad contada.
+  ajustarStock({ producto_id, stock_contado, nota = '' }) {
+    const contado = numero(stock_contado, 'Stock contado');
+    return this.transaccion(() => {
+      const p = this.productoPorId(producto_id);
+      if (!p) throw new Error('Producto no encontrado');
+      const diferencia = Math.round((contado - p.stock) * 1000) / 1000;
+      if (diferencia === 0) return p;
+      this._mover(producto_id, 'ajuste', diferencia, '', nota || 'Ajuste por inventario');
+      return this.productoPorId(producto_id);
+    });
+  }
+
+  movimientosProducto(productoId, limite = 500) {
+    return this.todos(
+      'SELECT * FROM movimientos WHERE producto_id = ? ORDER BY id DESC LIMIT ?',
+      [productoId, limite]
+    );
+  }
+
+  // Carga productos desde texto CSV (separado por ; o ,). Columnas: codigo, nombre, precio, stock, costo, categoria
+  importarProductosCSV(texto) {
+    const filas = leerCSV(String(texto).replace(/^\uFEFF/, ''));
+    if (filas.length === 0) throw new Error('El archivo está vacío');
+    let cabecera = filas[0].map((c) => c.trim().toLowerCase());
+    let inicio = 1;
+    if (!cabecera.includes('nombre')) {
+      cabecera = ['codigo', 'nombre', 'precio', 'stock', 'costo', 'categoria'];
+      inicio = 0;
+    }
+    const col = (nombre) => cabecera.indexOf(nombre);
+    const resultado = { creados: 0, actualizados: 0, errores: [] };
+
+    for (let i = inicio; i < filas.length; i++) {
+      const c = filas[i];
+      const linea = c.linea;
+      const valor = (n) => (col(n) >= 0 && c[col(n)] !== undefined ? c[col(n)].trim() : undefined);
+      const vacio = (n) => valor(n) === undefined || valor(n) === '';
+      try {
+        const codigo = valor('codigo') || '';
+        const nombre = valor('nombre') || '';
+        // Sin código, el producto se reconoce por su nombre (sin distinguir mayúsculas),
+        // para que reimportar la misma planilla no lo duplique.
+        const existente = codigo
+          ? this.uno('SELECT * FROM productos WHERE codigo = ?', [codigo])
+          : nombre
+            ? this.uno(
+              "SELECT * FROM productos WHERE (codigo IS NULL OR codigo = '') AND LOWER(TRIM(nombre)) = LOWER(?) ORDER BY id LIMIT 1",
+              [nombre]
+            )
+            : null;
+        const numeroCelda = (n, anterior) => (vacio(n) && existente ? anterior : numeroCSV(valor(n)));
+        const datos = {
+          id: existente ? existente.id : undefined,
+          codigo,
+          nombre,
+          precio: Math.round(numeroCelda('precio', existente && existente.precio)),
+          costo: Math.round(numeroCelda('costo', existente && existente.costo)),
+          categoria: valor('categoria') || (existente ? existente.categoria : ''),
+          stock_minimo: existente ? existente.stock_minimo : 0,
+          stock: vacio('stock') ? 0 : numeroCSV(valor('stock')),
+        };
+        this.guardarProducto(datos);
+        if (existente) {
+          if (!vacio('stock')) {
+            this.ajustarStock({ producto_id: existente.id, stock_contado: datos.stock, nota: 'Importación CSV' });
+          }
+          resultado.actualizados++;
+        } else {
+          resultado.creados++;
+        }
+      } catch (e) {
+        resultado.errores.push(`Línea ${linea}: ${e.message}`);
+      }
+    }
+    return resultado;
+  }
+
+  // ---------- caja ----------
+  cajaAbierta() {
+    return this.uno('SELECT * FROM cajas WHERE cierre IS NULL ORDER BY id DESC LIMIT 1');
+  }
+
+  abrirCaja(montoInicial) {
+    const monto = entero(montoInicial || 0, 'Monto inicial');
+    if (monto < 0) throw new Error('El monto inicial no puede ser negativo');
+    if (this.cajaAbierta()) throw new Error('Ya hay una caja abierta');
+    return this.transaccion(() => {
+      this.ejecutar('INSERT INTO cajas (apertura, monto_inicial) VALUES (?, ?)', [ahora(), monto]);
+      return this.uno('SELECT * FROM cajas WHERE id = ?', [this.ultimoId()]);
+    });
+  }
+
+  resumenCaja(cajaId) {
+    const caja = this.uno('SELECT * FROM cajas WHERE id = ?', [cajaId]);
+    if (!caja) throw new Error('Caja no encontrada');
+    const porMedio = {};
+    for (const m of MEDIOS_PAGO) porMedio[m] = { cantidad: 0, total: 0 };
+    for (const f of this.todos(
+      `SELECT medio_pago, COUNT(*) AS cantidad, SUM(total) AS total
+       FROM ventas WHERE caja_id = ? AND anulada = 0 GROUP BY medio_pago`,
+      [cajaId]
+    )) {
+      porMedio[f.medio_pago] = { cantidad: f.cantidad, total: f.total };
+    }
+    const tot = this.uno(
+      'SELECT COUNT(*) AS ventas, COALESCE(SUM(total),0) AS total FROM ventas WHERE caja_id = ? AND anulada = 0',
+      [cajaId]
+    );
+    const anuladas = this.uno(
+      'SELECT COUNT(*) AS cantidad, COALESCE(SUM(total),0) AS total FROM ventas WHERE caja_id = ? AND anulada = 1',
+      [cajaId]
+    );
+    const efectivoEsperado = caja.monto_inicial + porMedio.efectivo.total;
+    return {
+      caja,
+      porMedio,
+      cantidadVentas: tot.ventas,
+      totalVentas: tot.total,
+      anuladas,
+      efectivoEsperado,
+      diferencia: caja.efectivo_contado === null ? null : caja.efectivo_contado - efectivoEsperado,
+    };
+  }
+
+  cerrarCaja({ efectivo_contado, notas = '' }) {
+    const caja = this.cajaAbierta();
+    if (!caja) throw new Error('No hay una caja abierta');
+    const contado = entero(efectivo_contado, 'Efectivo contado');
+    if (contado < 0) throw new Error('El efectivo contado no puede ser negativo');
+    this.transaccion(() => {
+      this.ejecutar('UPDATE cajas SET cierre = ?, efectivo_contado = ?, notas = ? WHERE id = ?', [
+        ahora(),
+        contado,
+        String(notas),
+        caja.id,
+      ]);
+    });
+    return this.resumenCaja(caja.id);
+  }
+
+  cajasRecientes(limite = 30) {
+    return this.todos('SELECT * FROM cajas ORDER BY id DESC LIMIT ?', [limite]).map((c) => {
+      const r = this.resumenCaja(c.id);
+      return { ...c, totalVentas: r.totalVentas, cantidadVentas: r.cantidadVentas, diferencia: r.diferencia };
+    });
+  }
+
+  // ---------- ventas ----------
+  registrarVenta({ items, medio_pago, pago_con = 0 }) {
+    const caja = this.cajaAbierta();
+    if (!caja) throw new Error('Debe abrir la caja antes de vender');
+    if (!MEDIOS_PAGO.includes(medio_pago)) throw new Error('Medio de pago no válido');
+    if (!Array.isArray(items) || items.length === 0) throw new Error('La venta no tiene productos');
+
+    const lineas = items.map((it) => {
+      const p = this.productoPorId(it.producto_id);
+      if (!p) throw new Error('Producto no encontrado');
+      const cantidad = numero(it.cantidad, 'Cantidad');
+      if (cantidad <= 0) throw new Error(`Cantidad no válida para ${p.nombre}`);
+      // El precio se toma de la base, no de la pantalla, salvo que se haya cambiado a mano.
+      const precio = it.precio === undefined ? p.precio : entero(it.precio, 'Precio');
+      if (precio < 0) throw new Error('El precio no puede ser negativo');
+      return { p, cantidad, precio, subtotal: Math.round(cantidad * precio) };
+    });
+    const total = lineas.reduce((s, l) => s + l.subtotal, 0);
+    let pagoCon = entero(pago_con || 0, 'Pagó con');
+    let vuelto = 0;
+    if (medio_pago === 'efectivo') {
+      if (pagoCon === 0) pagoCon = total;
+      if (pagoCon < total) throw new Error('El monto recibido es menor que el total');
+      vuelto = pagoCon - total;
+    } else {
+      pagoCon = total;
+    }
+
+    const ventaId = this.transaccion(() => {
+      this.ejecutar(
+        'INSERT INTO ventas (fecha, caja_id, total, medio_pago, pago_con, vuelto) VALUES (?, ?, ?, ?, ?, ?)',
+        [ahora(), caja.id, total, medio_pago, pagoCon, vuelto]
+      );
+      const id = this.ultimoId();
+      for (const l of lineas) {
+        this.ejecutar(
+          `INSERT INTO venta_items (venta_id, producto_id, codigo, nombre, cantidad, precio, subtotal)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [id, l.p.id, l.p.codigo, l.p.nombre, l.cantidad, l.precio, l.subtotal]
+        );
+        this._mover(l.p.id, 'venta', -l.cantidad, `V-${id}`);
+      }
+      return id;
+    });
+    return this.obtenerVenta(ventaId);
+  }
+
+  obtenerVenta(id) {
+    const venta = this.uno('SELECT * FROM ventas WHERE id = ?', [id]);
+    if (!venta) throw new Error('Venta no encontrada');
+    venta.items = this.todos('SELECT * FROM venta_items WHERE venta_id = ? ORDER BY id', [id]);
+    return venta;
+  }
+
+  anularVenta(id, motivo = '') {
+    const venta = this.obtenerVenta(id);
+    if (venta.anulada) throw new Error('La venta ya está anulada');
+    const caja = this.uno('SELECT * FROM cajas WHERE id = ?', [venta.caja_id]);
+    if (caja.cierre) throw new Error('No se puede anular: la caja de esa venta ya está cerrada');
+    this.transaccion(() => {
+      this.ejecutar('UPDATE ventas SET anulada = 1, motivo_anulacion = ? WHERE id = ?', [String(motivo), id]);
+      for (const it of venta.items) {
+        if (it.producto_id) this._mover(it.producto_id, 'anulacion', it.cantidad, `V-${id}`, motivo);
+      }
+    });
+    return this.obtenerVenta(id);
+  }
+
+  ventasDeCaja(cajaId) {
+    return this.todos('SELECT * FROM ventas WHERE caja_id = ? ORDER BY id DESC', [cajaId]);
+  }
+
+  // ---------- reportes ----------
+  // desde / hasta: "AAAA-MM-DD" (ambos incluidos)
+  _rango(desde, hasta) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(desde) || !/^\d{4}-\d{2}-\d{2}$/.test(hasta)) {
+      throw new Error('Fechas no válidas');
+    }
+    return [`${desde}T00:00:00`, `${hasta}T23:59:59`];
+  }
+
+  reporteVentasPorDia(desde, hasta) {
+    const [a, b] = this._rango(desde, hasta);
+    return this.todos(
+      `SELECT substr(fecha, 1, 10) AS dia,
+              COUNT(*) AS ventas,
+              SUM(total) AS total,
+              SUM(CASE WHEN medio_pago='efectivo' THEN total ELSE 0 END) AS efectivo,
+              SUM(CASE WHEN medio_pago='debito' THEN total ELSE 0 END) AS debito,
+              SUM(CASE WHEN medio_pago='credito' THEN total ELSE 0 END) AS credito,
+              SUM(CASE WHEN medio_pago='transferencia' THEN total ELSE 0 END) AS transferencia
+       FROM ventas WHERE anulada = 0 AND fecha BETWEEN ? AND ?
+       GROUP BY dia ORDER BY dia`,
+      [a, b]
+    );
+  }
+
+  reporteVentasPorProducto(desde, hasta) {
+    const [a, b] = this._rango(desde, hasta);
+    return this.todos(
+      `SELECT i.producto_id, i.codigo, i.nombre,
+              SUM(i.cantidad) AS cantidad,
+              SUM(i.subtotal) AS total,
+              SUM(i.subtotal) - SUM(i.cantidad * COALESCE(p.costo, 0)) AS ganancia_estimada
+       FROM venta_items i
+       JOIN ventas v ON v.id = i.venta_id
+       LEFT JOIN productos p ON p.id = i.producto_id
+       WHERE v.anulada = 0 AND v.fecha BETWEEN ? AND ?
+       GROUP BY i.producto_id, i.nombre
+       ORDER BY total DESC`,
+      [a, b]
+    );
+  }
+
+  reporteStockBajo() {
+    return this.todos(
+      `SELECT * FROM productos WHERE activo = 1 AND (stock <= stock_minimo OR stock < 0)
+       ORDER BY (stock < 0) DESC, stock - stock_minimo`
+    );
+  }
+
+  reporteInventario() {
+    const filas = this.todos('SELECT * FROM productos WHERE activo = 1 ORDER BY categoria, nombre');
+    const valorCosto = filas.reduce((s, p) => s + Math.max(p.stock, 0) * p.costo, 0);
+    const valorVenta = filas.reduce((s, p) => s + Math.max(p.stock, 0) * p.precio, 0);
+    return { filas, valorCosto: Math.round(valorCosto), valorVenta: Math.round(valorVenta) };
+  }
+
+  categorias() {
+    return this.todos(
+      "SELECT DISTINCT categoria FROM productos WHERE categoria <> '' ORDER BY categoria"
+    ).map((f) => f.categoria);
+  }
+}
+
+module.exports = { BaseDatos, MEDIOS_PAGO, ahora };

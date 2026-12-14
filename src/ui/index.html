@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <title>CajaLuz</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="barra">
+    <div class="marca">CajaLuz</div>
+    <nav id="menu">
+      <button data-vista="vender" class="activo">Vender <kbd>F1</kbd></button>
+      <button data-vista="productos">Productos</button>
+      <button data-vista="stock">Stock</button>
+      <button data-vista="caja">Caja</button>
+      <button data-vista="reportes">Reportes</button>
+      <button data-vista="config">Configuración</button>
+    </nav>
+    <div id="estado-caja" class="estado"></div>
+  </header>
+
+  <main>
+    <!-- ============ VENDER ============ -->
+    <section id="vista-vender" class="vista activa">
+      <div class="venta">
+        <div class="venta-izq">
+          <div class="buscador">
+            <input id="v-buscar" type="text" autocomplete="off"
+                   placeholder="Escanee el código o escriba el nombre (ej.: 3*7802820600100 para 3 unidades)">
+            <ul id="v-sugerencias" class="sugerencias" hidden></ul>
+          </div>
+          <div class="tabla-contenedor">
+            <table class="tabla" id="v-carrito">
+              <thead><tr><th>Producto</th><th class="num">Cant.</th><th class="num">Precio</th><th class="num">Subtotal</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <p id="v-vacio" class="vacio">Escanee un producto para empezar la venta.</p>
+          </div>
+        </div>
+        <aside class="venta-der">
+          <div class="total-caja">
+            <div class="etiqueta">TOTAL</div>
+            <div id="v-total" class="total">$0</div>
+            <div id="v-items" class="sub">0 productos</div>
+          </div>
+          <div class="medios" id="v-medios">
+            <button data-medio="efectivo" class="medio activo">Efectivo</button>
+            <button data-medio="debito" class="medio">Débito</button>
+            <button data-medio="credito" class="medio">Crédito</button>
+            <button data-medio="transferencia" class="medio">Transferencia</button>
+          </div>
+          <div id="v-bloque-efectivo">
+            <label>Pagó con
+              <input id="v-pago" type="text" inputmode="numeric" placeholder="Monto exacto si se deja vacío">
+            </label>
+            <div class="billetes" id="v-billetes"></div>
+            <div class="vuelto">Vuelto: <strong id="v-vuelto">$0</strong></div>
+          </div>
+          <button id="v-cobrar" class="primario grande">Cobrar <kbd>F9</kbd></button>
+          <button id="v-cancelar" class="secundario">Cancelar venta <kbd>Esc</kbd></button>
+          <h3>Últimas ventas</h3>
+          <ul id="v-ultimas" class="lista-ventas"></ul>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============ PRODUCTOS ============ -->
+    <section id="vista-productos" class="vista">
+      <div class="acciones">
+        <input id="p-buscar" type="search" placeholder="Buscar por nombre o código">
+        <label class="check"><input id="p-inactivos" type="checkbox"> Mostrar inactivos</label>
+        <span class="espacio"></span>
+        <button id="p-importar" class="secundario">Importar desde Excel (CSV)</button>
+        <button id="p-nuevo" class="primario">Nuevo producto</button>
+      </div>
+      <div class="tabla-contenedor">
+        <table class="tabla" id="p-tabla">
+          <thead><tr><th>Código</th><th>Nombre</th><th>Categoría</th><th class="num">Costo</th><th class="num">Precio</th><th class="num">Stock</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ STOCK ============ -->
+    <section id="vista-stock" class="vista">
+      <div class="dos-columnas">
+        <div class="tarjeta">
+          <h2>Entrada de mercadería</h2>
+          <p class="ayuda">Para lo que llega del proveedor. Suma al stock.</p>
+          <div class="fila">
+            <label>N° de factura o guía <input id="e-ref" type="text"></label>
+          </div>
+          <div class="buscador">
+            <input id="e-buscar" type="text" autocomplete="off" placeholder="Escanee o busque el producto">
+            <ul id="e-sugerencias" class="sugerencias" hidden></ul>
+          </div>
+          <table class="tabla" id="e-tabla">
+            <thead><tr><th>Producto</th><th class="num">Stock actual</th><th class="num">Cantidad</th><th class="num">Costo unit.</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="pie-acciones"><button id="e-guardar" class="primario">Guardar entrada</button></div>
+        </div>
+        <div class="tarjeta">
+          <h2>Ajuste por inventario</h2>
+          <p class="ayuda">Cuando cuenta los productos en el estante. Deja el stock en lo que contó.</p>
+          <div class="buscador">
+            <input id="a-buscar" type="text" autocomplete="off" placeholder="Escanee o busque el producto">
+            <ul id="a-sugerencias" class="sugerencias" hidden></ul>
+          </div>
+          <div id="a-detalle" hidden>
+            <p><strong id="a-nombre"></strong><br>Stock en el sistema: <strong id="a-actual"></strong></p>
+            <div class="fila">
+              <label>Cantidad contada <input id="a-contado" type="text" inputmode="decimal"></label>
+              <label>Nota <input id="a-nota" type="text" placeholder="Ej.: inventario de diciembre"></label>
+            </div>
+            <div class="pie-acciones"><button id="a-guardar" class="primario">Guardar ajuste</button></div>
+          </div>
+          <h3>Productos con stock bajo o negativo</h3>
+          <div class="tabla-contenedor bajo">
+            <table class="tabla" id="a-bajo">
+              <thead><tr><th>Producto</th><th class="num">Stock</th><th class="num">Mínimo</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ CAJA ============ -->
+    <section id="vista-caja" class="vista">
+      <div class="dos-columnas">
+        <div class="tarjeta" id="c-panel"></div>
+        <div class="tarjeta">
+          <h2>Cierres anteriores</h2>
+          <div class="tabla-contenedor">
+            <table class="tabla" id="c-historial">
+              <thead><tr><th>Apertura</th><th>Cierre</th><th class="num">Ventas</th><th class="num">Total</th><th class="num">Diferencia</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ REPORTES ============ -->
+    <section id="vista-reportes" class="vista">
+      <div class="acciones">
+        <select id="r-tipo">
+          <option value="dia">Ventas por día</option>
+          <option value="producto">Ventas por producto</option>
+          <option value="bajo">Stock bajo o negativo</option>
+          <option value="inventario">Inventario valorizado</option>
+        </select>
+        <label class="r-fechas">Desde <input id="r-desde" type="date"></label>
+        <label class="r-fechas">Hasta <input id="r-hasta" type="date"></label>
+        <button id="r-ver" class="primario">Ver</button>
+        <span class="espacio"></span>
+        <button id="r-csv" class="secundario">Guardar para Excel</button>
+        <button id="r-imprimir" class="secundario">Imprimir</button>
+      </div>
+      <div id="r-resumen" class="resumen"></div>
+      <div class="tabla-contenedor">
+        <table class="tabla" id="r-tabla"><thead></thead><tbody></tbody></table>
+      </div>
+    </section>
+
+    <!-- ============ CONFIGURACIÓN ============ -->
+    <section id="vista-config" class="vista">
+      <div class="dos-columnas">
+        <form class="tarjeta" id="cfg-form">
+          <h2>Datos del negocio</h2>
+          <label>Nombre del negocio <input name="nombre_negocio" type="text"></label>
+          <label>RUT <input name="rut" type="text"></label>
+          <label>Dirección <input name="direccion" type="text"></label>
+          <label>Teléfono <input name="telefono" type="text"></label>
+          <label>Mensaje al pie del comprobante <input name="mensaje_comprobante" type="text"></label>
+          <h2>Impresión</h2>
+          <label>Impresora <select name="impresora" id="cfg-impresora"></select></label>
+          <label class="check"><input name="imprimir_al_vender" type="checkbox"> Imprimir comprobante en cada venta</label>
+          <label class="check"><input name="imprimir_sin_preguntar" type="checkbox"> Imprimir sin mostrar la ventana de impresión</label>
+          <h2>Respaldos</h2>
+          <label>Cantidad de respaldos automáticos a guardar <input name="respaldos_a_guardar" type="number" min="5" max="1000"></label>
+          <div class="pie-acciones"><button type="submit" class="primario">Guardar configuración</button></div>
+        </form>
+        <div class="tarjeta">
+          <h2>Respaldo de los datos</h2>
+          <p class="ayuda">El programa guarda una copia automática al abrir, al cerrar y en cada cierre de caja.
+            Una vez por semana, copie también un respaldo a un pendrive.</p>
+          <p>Archivo de datos:<br><code id="cfg-archivo"></code></p>
+          <p>Respaldos automáticos en:<br><code id="cfg-respaldos"></code></p>
+          <div class="pie-acciones">
+            <button id="cfg-abrir" class="secundario">Abrir carpeta de datos</button>
+            <button id="cfg-respaldar" class="primario">Respaldar en pendrive…</button>
+          </div>
+          <p class="ayuda" id="cfg-version"></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Ventana para crear o editar productos -->
+  <dialog id="dlg-producto">
+    <form method="dialog" id="prod-form">
+      <h2 id="prod-titulo">Producto</h2>
+      <input type="hidden" name="id">
+      <label>Código de barras <input name="codigo" type="text" autocomplete="off"></label>
+      <label>Nombre <input name="nombre" type="text" required></label>
+      <label>Categoría <input name="categoria" type="text" list="lista-categorias"></label>
+      <datalist id="lista-categorias"></datalist>
+      <div class="fila">
+        <label>Costo <input name="costo" type="text" inputmode="numeric"></label>
+        <label>Precio de venta <input name="precio" type="text" inputmode="numeric" required></label>
+      </div>
+      <div class="fila">
+        <label id="prod-stock-label">Stock inicial <input name="stock" type="text" inputmode="decimal"></label>
+        <label>Stock mínimo (aviso) <input name="stock_minimo" type="text" inputmode="decimal"></label>
+      </div>
+      <label class="check"><input name="activo" type="checkbox" checked> Activo (se puede vender)</label>
+      <p id="prod-margen" class="ayuda"></p>
+      <p id="prod-error" class="error"></p>
+      <div class="pie-acciones">
+        <button value="cancelar" formnovalidate class="secundario">Cancelar</button>
+        <button id="prod-guardar" value="guardar" class="primario">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Ventana genérica para mostrar detalles -->
+  <dialog id="dlg-detalle">
+    <div id="det-contenido"></div>
+    <div class="pie-acciones" id="det-acciones"></div>
+  </dialog>
+
+  <div id="aviso" class="aviso" hidden></div>
+
+  <script src="formato.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
