@@ -49,7 +49,15 @@ function hoyISO(desplazamientoDias = 0) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-const NOMBRE_MEDIO = { efectivo: 'Efectivo', debito: 'Débito', credito: 'Crédito', transferencia: 'Transferencia' };
+const NOMBRE_MEDIO = {
+  efectivo: 'Efectivo',
+  debito: 'Débito',
+  credito: 'Crédito',
+  transferencia: 'Transferencia',
+  vale: 'Vale de cambio',
+  cuenta: 'Fiado (cuenta)',
+  mixto: 'Pago mixto',
+};
 
 const ESTILO_DOC = `
   <style>
@@ -81,24 +89,31 @@ function documentoVenta(venta, cfg) {
   const filas = venta.items
     .map(
       (it) => `<tr><td colspan="2">${esc(it.nombre)}</td></tr>
-       <tr><td class="chico">${cantidad(it.cantidad)} x ${pesos(it.precio)}</td><td class="der">${pesos(it.subtotal)}</td></tr>`
+       <tr><td class="chico">${cantidad(it.cantidad)} x ${pesos(it.precio)}</td><td class="der">${pesos(it.subtotal + (it.descuento || 0))}</td></tr>
+       ${it.descuento ? `<tr><td class="chico">${it.promocion ? esc(it.promocion) : 'Descuento'}</td><td class="der">-${pesos(it.descuento)}</td></tr>` : ''}`
     )
     .join('');
+  // Pagos: en efectivo se muestra lo que entregó el cliente y el vuelto.
+  const lista = venta.pagos && venta.pagos.length ? venta.pagos : [{ medio: venta.medio_pago, monto: venta.total }];
   const pago =
-    venta.medio_pago === 'efectivo'
-      ? `<tr><td>Efectivo</td><td class="der">${pesos(venta.pago_con)}</td></tr>
-         <tr><td>Vuelto</td><td class="der">${pesos(venta.vuelto)}</td></tr>`
-      : `<tr><td>${NOMBRE_MEDIO[venta.medio_pago]}</td><td class="der">${pesos(venta.total)}</td></tr>`;
+    lista
+      .map((p) => {
+        const monto = p.medio === 'efectivo' ? venta.pago_con || p.monto : p.monto;
+        return `<tr><td>${NOMBRE_MEDIO[p.medio] || esc(p.medio)}${p.referencia ? ` ${esc(p.referencia)}` : ''}</td><td class="der">${pesos(monto)}</td></tr>`;
+      })
+      .join('') + (venta.vuelto ? `<tr><td>Vuelto</td><td class="der">${pesos(venta.vuelto)}</td></tr>` : '');
   return `<!DOCTYPE html><html><head><meta charset="utf-8">${ESTILO_DOC}</head><body><div class="doc">
     ${encabezado(cfg)}
     <hr>
     <div>Venta N° ${venta.id}${venta.anulada ? ' — ANULADA' : ''}</div>
     <div>${fechaHora(venta.fecha)}</div>
     ${venta.cajero ? `<div>Atendió: ${esc(venta.cajero)}</div>` : ''}
+    ${venta.cliente ? `<div>Cliente: ${esc(venta.cliente)}</div>` : ''}
     <hr>
     <table>${filas}</table>
     <hr>
     <table>
+      ${venta.descuento ? `<tr><td>Descuento</td><td class="der">-${pesos(venta.descuento)}</td></tr>` : ''}
       <tr class="total"><td>TOTAL</td><td class="der">${pesos(venta.total)}</td></tr>
       ${pago}
     </table>
@@ -111,6 +126,7 @@ function documentoVenta(venta, cfg) {
 function documentoCierre(resumen, cfg) {
   const c = resumen.caja;
   const filas = Object.entries(resumen.porMedio)
+    .filter(([m, v]) => v.cantidad || m === 'efectivo')
     .map(([m, v]) => `<tr><td>${NOMBRE_MEDIO[m]} (${v.cantidad})</td><td class="der">${pesos(v.total)}</td></tr>`)
     .join('');
   return `<!DOCTYPE html><html><head><meta charset="utf-8">${ESTILO_DOC}</head><body><div class="doc">
@@ -130,11 +146,20 @@ function documentoCierre(resumen, cfg) {
     <table>
       <tr><td>Monto inicial</td><td class="der">${pesos(c.monto_inicial)}</td></tr>
       <tr><td>+ Ventas en efectivo</td><td class="der">${pesos(resumen.porMedio.efectivo.total)}</td></tr>
+      ${resumen.ingresos ? `<tr><td>+ Ingresos de dinero</td><td class="der">${pesos(resumen.ingresos)}</td></tr>` : ''}
+      ${resumen.abonosEfectivo ? `<tr><td>+ Abonos de clientes</td><td class="der">${pesos(resumen.abonosEfectivo)}</td></tr>` : ''}
+      ${resumen.egresos ? `<tr><td>- Retiros y pagos</td><td class="der">${pesos(resumen.egresos)}</td></tr>` : ''}
+      ${resumen.devoluciones && resumen.devoluciones.porMedio.efectivo ? `<tr><td>- Devoluciones en efectivo</td><td class="der">${pesos(resumen.devoluciones.porMedio.efectivo)}</td></tr>` : ''}
       <tr><td><strong>Efectivo esperado</strong></td><td class="der"><strong>${pesos(resumen.efectivoEsperado)}</strong></td></tr>
       <tr><td>Efectivo contado</td><td class="der">${pesos(c.efectivo_contado)}</td></tr>
       <tr><td><strong>Diferencia</strong></td><td class="der"><strong>${pesos(resumen.diferencia)}</strong></td></tr>
     </table>
     ${resumen.anuladas.cantidad ? `<hr><div>Ventas anuladas: ${resumen.anuladas.cantidad} (${pesos(resumen.anuladas.total)})</div>` : ''}
+    ${resumen.devoluciones && resumen.devoluciones.cantidad ? `<div>Devoluciones: ${resumen.devoluciones.cantidad} (${pesos(resumen.devoluciones.total)})</div>` : ''}
+    ${resumen.descuentos ? `<div>Descuentos dados: ${pesos(resumen.descuentos)}</div>` : ''}
+    ${resumen.movimientos && resumen.movimientos.length ? `<hr><div><strong>Ingresos y retiros</strong></div><table>${resumen.movimientos
+      .map((m) => `<tr><td>${esc(m.motivo)}</td><td class="der">${m.tipo === 'egreso' ? '-' : '+'}${pesos(m.monto)}</td></tr>`)
+      .join('')}</table>` : ''}
     ${tablaCajeros(resumen.porCajero)}
     ${tablaProductos(resumen.productos)}
     ${c.notas ? `<hr><div>Notas: ${esc(c.notas)}</div>` : ''}
@@ -158,6 +183,7 @@ function tablaProductos(lista) {
 // Resumen de lo vendido en un día (todas las cajas del día).
 function documentoDia(r, cfg) {
   const filas = Object.entries(r.porMedio)
+    .filter(([, v]) => v.cantidad)
     .map(([m, v]) => `<tr><td>${NOMBRE_MEDIO[m]} (${v.cantidad})</td><td class="der">${pesos(v.total)}</td></tr>`)
     .join('');
   const cajeros = {};
@@ -178,6 +204,8 @@ function documentoDia(r, cfg) {
       <tr class="total"><td>TOTAL (${r.cantidadVentas})</td><td class="der">${pesos(r.totalVentas)}</td></tr>
     </table>
     ${r.anuladas.cantidad ? `<hr><div>Ventas anuladas: ${r.anuladas.cantidad} (${pesos(r.anuladas.total)})</div>` : ''}
+    ${r.devoluciones && r.devoluciones.cantidad ? `<div>Devoluciones: ${r.devoluciones.cantidad} (${pesos(r.devoluciones.total)})</div>
+      <div><strong>Venta neta: ${pesos(r.totalNeto)}</strong></div>` : ''}
     ${tablaCajeros(Object.values(cajeros))}
     ${tablaProductos(r.productos)}
   </div></body></html>`;
@@ -186,7 +214,7 @@ function documentoDia(r, cfg) {
 function documentoTabla(titulo, subtitulo, columnas, filas, cfg) {
   const th = columnas.map((c) => `<th class="${c.num ? 'der' : ''}">${esc(c.titulo)}</th>`).join('');
   const tr = filas
-    .map((f) => `<tr>${columnas.map((c) => `<td class="${c.num ? 'der' : ''}">${esc(c.texto(f))}</td>`).join('')}</tr>`)
+    .map((f, i) => `<tr>${columnas.map((c) => `<td class="${c.num ? 'der' : ''}">${esc(c.texto(f, i))}</td>`).join('')}</tr>`)
     .join('');
   return `<!DOCTYPE html><html><head><meta charset="utf-8">${ESTILO_DOC}</head><body><div class="doc ancho">
     <h1>${esc(cfg.nombre_negocio)}</h1>
@@ -202,6 +230,46 @@ function csv(columnas, filas) {
     return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lineas = [columnas.map((c) => celda(c.titulo)).join(';')];
-  for (const f of filas) lineas.push(columnas.map((c) => celda(c.csv ? c.csv(f) : c.texto(f))).join(';'));
+  filas.forEach((f, i) => lineas.push(columnas.map((c) => celda(c.csv ? c.csv(f) : c.texto(f, i))).join(';')));
   return lineas.join('\r\n');
+}
+
+// Comprobante de devolución. Si se entrega un vale, su código va destacado.
+function documentoDevolucion(d, venta, cfg) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${ESTILO_DOC}</head><body><div class="doc">
+    ${encabezado(cfg)}
+    <hr>
+    <div class="centro"><strong>DEVOLUCIÓN N° ${d.id}</strong></div>
+    <div>${fechaHora(d.fecha)} · Venta N° ${venta.id}</div>
+    <hr>
+    <table>${d.items
+      .map((i) => `<tr><td>${cantidad(i.cantidad)} x ${esc(i.nombre)}</td><td class="der">${pesos(i.monto)}</td></tr>`)
+      .join('')}</table>
+    <hr>
+    <table><tr class="total"><td>TOTAL</td><td class="der">${pesos(d.total)}</td></tr>
+      <tr><td>Devuelto en</td><td class="der">${NOMBRE_MEDIO[d.medio] || esc(d.medio)}</td></tr></table>
+    <div>Motivo: ${esc(d.motivo)}</div>
+    ${d.vale_codigo ? `<hr><div class="centro">VALE DE CAMBIO</div><div class="centro total">${esc(d.vale_codigo)}</div>
+      <div class="centro">Saldo: ${pesos(d.total)}</div><div class="aviso">Presente este código al pagar su próxima compra.</div>` : ''}
+  </div></body></html>`;
+}
+
+// Orden de compra para enviar o imprimir.
+function documentoOrden(o, cfg) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${ESTILO_DOC}</head><body><div class="doc ancho">
+    <h1>${esc(cfg.nombre_negocio)}</h1>
+    ${cfg.rut ? `<div class="centro chico">RUT ${esc(cfg.rut)}</div>` : ''}
+    ${cfg.direccion ? `<div class="centro chico">${esc(cfg.direccion)}</div>` : ''}
+    <br><div class="centro"><strong>ORDEN DE COMPRA N° ${o.id}</strong></div>
+    <div class="centro chico">${fechaHora(o.fecha)}</div><br>
+    <div>Proveedor: <strong>${esc(o.proveedor)}</strong>${o.proveedor_rut ? ` · RUT ${esc(o.proveedor_rut)}` : ''}</div>
+    <div>Entregar en: ${esc(o.bodega)}</div>
+    ${o.nota ? `<div>Nota: ${esc(o.nota)}</div>` : ''}
+    <br><table><thead><tr><th>Código</th><th>Producto</th><th class="der">Cantidad</th><th class="der">Costo unit.</th><th class="der">Total</th></tr></thead>
+    <tbody>${o.items
+      .map((i) => `<tr><td>${esc(i.codigo || '')}</td><td>${esc(i.nombre)}</td><td class="der">${cantidad(i.cantidad)}</td>
+        <td class="der">${pesos(i.costo)}</td><td class="der">${pesos(i.cantidad * i.costo)}</td></tr>`)
+      .join('')}</tbody>
+    <tfoot><tr><td colspan="4"><strong>Total neto</strong></td><td class="der"><strong>${pesos(o.total)}</strong></td></tr></tfoot></table>
+  </div></body></html>`;
 }

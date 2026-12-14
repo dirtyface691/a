@@ -172,7 +172,7 @@ button.grande { width: 100%; padding: 16px; font-size: 1.25rem; font-weight: 600
 /* ---------- ventanas ---------- */
 dialog { border: 0; border-radius: 10px; padding: 1.25rem 1.5rem; width: 520px; max-width: 95vw; box-shadow: 0 20px 60px rgba(0,0,0,.3); }
 dialog::backdrop { background: rgba(20, 25, 35, .45); }
-#dlg-detalle { width: 720px; }
+#dlg-detalle { width: 960px; }
 #det-contenido { max-height: 65vh; overflow: auto; }
 
 /* ---------- aviso flotante ---------- */
@@ -184,7 +184,9 @@ label.motivo { margin-top: 1rem; }
 .tabla th.num { text-align: right; }
 
 /* ---------- usuarios e ingreso ---------- */
-body.rol-cajero [data-rol="admin"] { display: none; }
+body.rol-cajero [data-roles]:not([data-roles~="cajero"]),
+body.rol-bodeguero [data-roles]:not([data-roles~="bodeguero"]),
+body.rol-admin [data-roles]:not([data-roles~="admin"]) { display: none !important; }
 .usuario-actual { display: flex; align-items: center; gap: 8px; font-size: .88rem; white-space: nowrap; }
 .usuario-actual button { background: #3a4252; color: #fff; border-color: #3a4252; }
 .ingreso { position: fixed; inset: 0; z-index: 60; background: #1d2330; display: flex; align-items: center; justify-content: center; }
@@ -224,3 +226,29 @@ nav { overflow-x: auto; scrollbar-width: none; }
 nav button { white-space: nowrap; padding: 0 10px; font-size: .9rem; }
 nav button kbd { display: none; }
 .estado, .usuario-actual { font-size: .8rem; }
+
+/* ---------- caja, clientes y compras (fases 3 y 4) ---------- */
+.desglose { font-size: .85rem; color: var(--suave); margin: -.5rem 0 .6rem; }
+.desglose div { display: flex; justify-content: space-between; padding: 1px 0; }
+.cliente-venta { display: flex; justify-content: space-between; align-items: center; gap: .5rem; font-size: .88rem; margin-bottom: .4rem; }
+button.enlace { background: none; border: 0; padding: 0; color: var(--acento); cursor: pointer; font: inherit; text-decoration: underline dotted; }
+#v-descuento { margin-bottom: .6rem; }
+.medio.ancho { grid-column: 1 / -1; padding: 6px; font-size: .88rem; }
+.medios .medio { padding: 7px 6px; font-size: .9rem; }
+.pago-fila { display: grid; grid-template-columns: 1fr 1fr auto; gap: 4px; margin-bottom: 4px; align-items: center; }
+.pago-fila input[data-campo="referencia"] { grid-column: 1 / 3; }
+.pago-fila select, .pago-fila input { padding: 6px; }
+.promo { display: block; font-size: .78rem; color: var(--ok); font-weight: 600; }
+.pedido-subtotal s { color: var(--suave); font-weight: 400; font-size: .85rem; }
+.lista-elegir { list-style: none; padding: 0; margin: .5rem 0; max-height: 300px; overflow: auto; border: 1px solid var(--borde); border-radius: 6px; }
+.lista-elegir li { padding: 8px 10px; border-bottom: 1px solid #eef0f3; cursor: pointer; display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
+.lista-elegir li:hover { background: #eaf2ff; }
+.nuevo-cliente summary { cursor: pointer; color: var(--acento); margin: .5rem 0; }
+input.corto { width: 110px; }
+.fila-boton { display: flex; gap: 6px; margin-top: 3px; }
+.fila-boton input { margin-top: 0; }
+.cifras .total-fila { grid-column: 1 / -1; font-size: 1.05rem; border-bottom: 2px solid var(--borde); }
+.grupo-sugerido { border-bottom: 1px solid var(--borde); padding: .4rem 0; }
+.grupo-sugerido h3 { margin: 0; color: var(--texto); }
+#det-contenido .buscador { display: block; margin: 3px 0 0; }
+#det-contenido .tabla input.cant, #det-contenido .tabla input.costo { width: 80px; }

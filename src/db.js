@@ -107,6 +107,135 @@ CREATE TABLE IF NOT EXISTS toma_items (
   ajuste REAL,
   PRIMARY KEY (toma_id, producto_id)
 );
+CREATE TABLE IF NOT EXISTS venta_pagos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  venta_id INTEGER NOT NULL REFERENCES ventas(id),
+  medio TEXT NOT NULL,
+  monto INTEGER NOT NULL,
+  referencia TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_pagos_venta ON venta_pagos(venta_id);
+CREATE TABLE IF NOT EXISTS caja_movimientos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  caja_id INTEGER NOT NULL REFERENCES cajas(id),
+  fecha TEXT NOT NULL,
+  tipo TEXT NOT NULL,
+  monto INTEGER NOT NULL,
+  motivo TEXT NOT NULL,
+  usuario_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS promociones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL,
+  tipo TEXT NOT NULL,
+  producto_id INTEGER REFERENCES productos(id),
+  categoria TEXT DEFAULT '',
+  porcentaje REAL DEFAULT 0,
+  lleva INTEGER DEFAULT 0,
+  paga INTEGER DEFAULT 0,
+  desde_cantidad REAL DEFAULT 0,
+  precio_especial INTEGER DEFAULT 0,
+  inicio TEXT,
+  fin TEXT,
+  activo INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS devoluciones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fecha TEXT NOT NULL,
+  venta_id INTEGER NOT NULL REFERENCES ventas(id),
+  caja_id INTEGER NOT NULL REFERENCES cajas(id),
+  usuario_id INTEGER,
+  autoriza_id INTEGER,
+  total INTEGER NOT NULL,
+  medio TEXT NOT NULL,
+  motivo TEXT DEFAULT '',
+  vale_codigo TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS devolucion_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  devolucion_id INTEGER NOT NULL REFERENCES devoluciones(id),
+  venta_item_id INTEGER NOT NULL REFERENCES venta_items(id),
+  producto_id INTEGER,
+  nombre TEXT NOT NULL,
+  cantidad REAL NOT NULL,
+  monto INTEGER NOT NULL,
+  reingresa INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS vales (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  codigo TEXT NOT NULL UNIQUE,
+  monto INTEGER NOT NULL,
+  saldo INTEGER NOT NULL,
+  creado TEXT NOT NULL,
+  devolucion_id INTEGER,
+  cliente_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS clientes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL,
+  rut TEXT DEFAULT '',
+  telefono TEXT DEFAULT '',
+  email TEXT DEFAULT '',
+  direccion TEXT DEFAULT '',
+  notas TEXT DEFAULT '',
+  limite_credito INTEGER NOT NULL DEFAULT 0,
+  activo INTEGER NOT NULL DEFAULT 1,
+  creado TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS abonos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cliente_id INTEGER NOT NULL REFERENCES clientes(id),
+  fecha TEXT NOT NULL,
+  monto INTEGER NOT NULL,
+  medio TEXT NOT NULL,
+  caja_id INTEGER,
+  usuario_id INTEGER,
+  nota TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS proveedores (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL,
+  rut TEXT DEFAULT '',
+  contacto TEXT DEFAULT '',
+  telefono TEXT DEFAULT '',
+  email TEXT DEFAULT '',
+  direccion TEXT DEFAULT '',
+  notas TEXT DEFAULT '',
+  activo INTEGER NOT NULL DEFAULT 1,
+  creado TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proveedor_precios (
+  proveedor_id INTEGER NOT NULL REFERENCES proveedores(id),
+  producto_id INTEGER NOT NULL REFERENCES productos(id),
+  costo INTEGER NOT NULL,
+  fecha TEXT NOT NULL,
+  PRIMARY KEY (proveedor_id, producto_id)
+);
+CREATE TABLE IF NOT EXISTS ordenes_compra (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  proveedor_id INTEGER NOT NULL REFERENCES proveedores(id),
+  fecha TEXT NOT NULL,
+  estado TEXT NOT NULL,
+  bodega_id INTEGER NOT NULL REFERENCES bodegas(id),
+  nota TEXT DEFAULT '',
+  usuario_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS oc_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  oc_id INTEGER NOT NULL REFERENCES ordenes_compra(id),
+  producto_id INTEGER NOT NULL REFERENCES productos(id),
+  nombre TEXT NOT NULL,
+  cantidad REAL NOT NULL,
+  costo INTEGER NOT NULL,
+  recibido REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS recepciones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  oc_id INTEGER NOT NULL REFERENCES ordenes_compra(id),
+  fecha TEXT NOT NULL,
+  referencia TEXT DEFAULT '',
+  usuario_id INTEGER
+);
 CREATE TABLE IF NOT EXISTS usuarios (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -131,13 +260,20 @@ const COLUMNAS_NUEVAS = [
   ['productos', 'vence', 'TEXT'],
   ['movimientos', 'bodega_id', 'INTEGER'],
   ['movimientos', 'usuario_id', 'INTEGER'],
+  ['ventas', 'subtotal', 'INTEGER'],
+  ['ventas', 'descuento', 'INTEGER NOT NULL DEFAULT 0'],
+  ['ventas', 'cliente_id', 'INTEGER'],
+  ['ventas', 'autoriza_descuento', 'INTEGER'],
+  ['venta_items', 'descuento', 'INTEGER NOT NULL DEFAULT 0'],
+  ['venta_items', 'promocion', "TEXT NOT NULL DEFAULT ''"],
+  ['venta_items', 'costo', 'INTEGER'],
 ];
 
 const UNIDADES = ['un', 'kg', 'lt', 'mt'];
 const MOTIVOS_MERMA = ['vencido', 'dañado', 'robo o pérdida', 'consumo interno', 'otro'];
 
-const ROLES = ['admin', 'cajero'];
-const NOMBRE_ROL = { admin: 'Administrador', cajero: 'Cajero' };
+const ROLES = ['admin', 'cajero', 'bodeguero'];
+const NOMBRE_ROL = { admin: 'Administrador', cajero: 'Cajero', bodeguero: 'Bodeguero' };
 
 // "Polera" + "M azul" -> "Polera M azul"
 function nombreCompleto(p) {
@@ -167,9 +303,16 @@ const CONFIG_INICIAL = {
   respaldos_a_guardar: '60',
   bodega_venta: '',
   dias_aviso_vencimiento: '15',
+  descuento_max_cajero: '10',
+  respaldo_cada_minutos: '30',
+  carpeta_respaldo_extra: '',
 };
 
-const MEDIOS_PAGO = ['efectivo', 'debito', 'credito', 'transferencia'];
+// "vale": vale de cambio por una devolución. "cuenta": fiado a la cuenta corriente del cliente.
+const MEDIOS_PAGO = ['efectivo', 'debito', 'credito', 'transferencia', 'vale', 'cuenta'];
+const MEDIOS_DEVOLUCION = ['efectivo', 'debito', 'credito', 'transferencia', 'vale', 'cuenta'];
+// porcentaje: X % de descuento. nxm: lleva N paga M. mayorista: desde X unidades, precio especial.
+const TIPOS_PROMO = ['porcentaje', 'nxm', 'mayorista'];
 
 function ahora() {
   // Hora local en formato ISO sin zona: "2026-12-14T15:04:05"
@@ -283,6 +426,11 @@ class BaseDatos {
       const existe = this.todos(`PRAGMA table_info(${tabla})`).some((c) => c.name === columna);
       if (!existe) this.db.run(`ALTER TABLE ${tabla} ADD COLUMN ${columna} ${tipo}`);
     }
+    // Ventas anteriores a los pagos mixtos: un pago por el total con su medio.
+    this.db.run(
+      `INSERT INTO venta_pagos (venta_id, medio, monto)
+       SELECT id, medio_pago, total FROM ventas WHERE id NOT IN (SELECT venta_id FROM venta_pagos)`
+    );
     // Bodega inicial "Tienda": recibe el stock que había antes de usar bodegas.
     if (!this.uno('SELECT id FROM bodegas LIMIT 1')) this.db.run("INSERT INTO bodegas (nombre) VALUES ('Tienda')");
     const principal = this.uno('SELECT MIN(id) AS id FROM bodegas').id;
@@ -820,27 +968,81 @@ class BaseDatos {
     });
   }
 
-  resumenCaja(cajaId) {
-    const caja = this.uno('SELECT * FROM cajas WHERE id = ?', [cajaId]);
-    if (!caja) throw new Error('Caja no encontrada');
+  // Ingreso o retiro de dinero de la caja que no es una venta (sencillo, pago a un proveedor, retiro del dueño).
+  movimientoCaja({ tipo, monto, motivo, usuario_id = null }) {
+    const caja = this.cajaAbierta();
+    if (!caja) throw new Error('No hay una caja abierta');
+    if (!['ingreso', 'egreso'].includes(tipo)) throw new Error('Tipo de movimiento no válido');
+    const m = entero(monto, 'Monto');
+    if (m <= 0) throw new Error('El monto debe ser mayor que cero');
+    const mot = String(motivo || '').trim();
+    if (!mot) throw new Error('Escriba el motivo');
+    return this.transaccion(() => {
+      this.ejecutar('INSERT INTO caja_movimientos (caja_id, fecha, tipo, monto, motivo, usuario_id) VALUES (?, ?, ?, ?, ?, ?)', [
+        caja.id,
+        ahora(),
+        tipo,
+        m,
+        mot,
+        usuario_id,
+      ]);
+      return this.uno('SELECT * FROM caja_movimientos WHERE id = ?', [this.ultimoId()]);
+    });
+  }
+
+  _porMedio(filtro, params) {
     const porMedio = {};
     for (const m of MEDIOS_PAGO) porMedio[m] = { cantidad: 0, total: 0 };
     for (const f of this.todos(
-      `SELECT medio_pago, COUNT(*) AS cantidad, SUM(total) AS total
-       FROM ventas WHERE caja_id = ? AND anulada = 0 GROUP BY medio_pago`,
-      [cajaId]
+      `SELECT p.medio, COUNT(DISTINCT v.id) AS cantidad, SUM(p.monto) AS total
+       FROM venta_pagos p JOIN ventas v ON v.id = p.venta_id
+       WHERE v.anulada = 0 AND ${filtro} GROUP BY p.medio`,
+      params
     )) {
-      porMedio[f.medio_pago] = { cantidad: f.cantidad, total: f.total };
+      porMedio[f.medio] = { cantidad: f.cantidad, total: f.total };
     }
+    return porMedio;
+  }
+
+  _devoluciones(filtro, params) {
+    const lista = this.todos(
+      `SELECT d.*, u.nombre AS usuario FROM devoluciones d LEFT JOIN usuarios u ON u.id = d.usuario_id
+       WHERE ${filtro} ORDER BY d.id`,
+      params
+    );
+    const porMedio = {};
+    for (const d of lista) porMedio[d.medio] = (porMedio[d.medio] || 0) + d.total;
+    return { lista, cantidad: lista.length, total: lista.reduce((s, d) => s + d.total, 0), porMedio };
+  }
+
+  resumenCaja(cajaId) {
+    const caja = this.uno('SELECT * FROM cajas WHERE id = ?', [cajaId]);
+    if (!caja) throw new Error('Caja no encontrada');
+    const porMedio = this._porMedio('v.caja_id = ?', [cajaId]);
     const tot = this.uno(
-      'SELECT COUNT(*) AS ventas, COALESCE(SUM(total),0) AS total FROM ventas WHERE caja_id = ? AND anulada = 0',
+      `SELECT COUNT(*) AS ventas, COALESCE(SUM(total),0) AS total, COALESCE(SUM(descuento),0) AS descuentos
+       FROM ventas WHERE caja_id = ? AND anulada = 0`,
       [cajaId]
     );
     const anuladas = this.uno(
       'SELECT COUNT(*) AS cantidad, COALESCE(SUM(total),0) AS total FROM ventas WHERE caja_id = ? AND anulada = 1',
       [cajaId]
     );
-    const efectivoEsperado = caja.monto_inicial + porMedio.efectivo.total;
+    const movimientos = this.todos(
+      `SELECT m.*, u.nombre AS usuario FROM caja_movimientos m LEFT JOIN usuarios u ON u.id = m.usuario_id
+       WHERE m.caja_id = ? ORDER BY m.id`,
+      [cajaId]
+    );
+    const ingresos = movimientos.filter((m) => m.tipo === 'ingreso').reduce((s, m) => s + m.monto, 0);
+    const egresos = movimientos.filter((m) => m.tipo === 'egreso').reduce((s, m) => s + m.monto, 0);
+    const devoluciones = this._devoluciones('d.caja_id = ?', [cajaId]);
+    const abonos = this.todos(
+      `SELECT a.*, c.nombre AS cliente FROM abonos a JOIN clientes c ON c.id = a.cliente_id WHERE a.caja_id = ? ORDER BY a.id`,
+      [cajaId]
+    );
+    const abonosEfectivo = abonos.filter((a) => a.medio === 'efectivo').reduce((s, a) => s + a.monto, 0);
+    const efectivoEsperado =
+      caja.monto_inicial + porMedio.efectivo.total + ingresos - egresos - (devoluciones.porMedio.efectivo || 0) + abonosEfectivo;
     caja.nombre_apertura = this._nombreUsuario(caja.usuario_apertura);
     caja.nombre_cierre = this._nombreUsuario(caja.usuario_cierre);
     return {
@@ -855,7 +1057,14 @@ class BaseDatos {
       ),
       cantidadVentas: tot.ventas,
       totalVentas: tot.total,
+      descuentos: tot.descuentos,
       anuladas,
+      movimientos,
+      ingresos,
+      egresos,
+      devoluciones,
+      abonos,
+      abonosEfectivo,
       efectivoEsperado,
       diferencia: caja.efectivo_contado === null ? null : caja.efectivo_contado - efectivoEsperado,
     };
@@ -885,49 +1094,249 @@ class BaseDatos {
     });
   }
 
-  // ---------- ventas ----------
-  registrarVenta({ items, medio_pago, pago_con = 0, usuario_id = null }) {
-    const caja = this.cajaAbierta();
-    if (!caja) throw new Error('Debe abrir la caja antes de vender');
-    if (!MEDIOS_PAGO.includes(medio_pago)) throw new Error('Medio de pago no válido');
-    if (!Array.isArray(items) || items.length === 0) throw new Error('La venta no tiene productos');
+  // ---------- promociones ----------
+  listarPromociones({ incluirInactivas = false } = {}) {
+    return this.todos(
+      `SELECT pr.*, p.nombre AS producto, p.variante FROM promociones pr LEFT JOIN productos p ON p.id = pr.producto_id
+       ${incluirInactivas ? '' : 'WHERE pr.activo = 1'} ORDER BY pr.activo DESC, pr.id DESC`
+    );
+  }
 
-    const bodega = this.bodegaVenta();
+  guardarPromocion(datos) {
+    const nombre = String(datos.nombre || '').trim();
+    if (!nombre) throw new Error('La promoción necesita un nombre');
+    if (!TIPOS_PROMO.includes(datos.tipo)) throw new Error('Tipo de promoción no válido');
+    const productoId = datos.producto_id ? Number(datos.producto_id) : null;
+    const categoria = productoId ? '' : String(datos.categoria || '').trim();
+    if (!productoId && !categoria) throw new Error('Elija un producto o una categoría');
+    const v = {
+      porcentaje: 0,
+      lleva: 0,
+      paga: 0,
+      desde_cantidad: 0,
+      precio_especial: 0,
+    };
+    if (datos.tipo === 'porcentaje') {
+      v.porcentaje = numero(datos.porcentaje, 'Porcentaje');
+      if (v.porcentaje <= 0 || v.porcentaje >= 100) throw new Error('El porcentaje debe estar entre 1 y 99');
+    } else if (datos.tipo === 'nxm') {
+      v.lleva = entero(datos.lleva, 'Lleva');
+      v.paga = entero(datos.paga, 'Paga');
+      if (v.lleva < 2 || v.paga < 1 || v.paga >= v.lleva) throw new Error('Ejemplo válido: lleva 3, paga 2');
+    } else {
+      v.desde_cantidad = numero(datos.desde_cantidad, 'Desde cantidad');
+      v.precio_especial = entero(datos.precio_especial, 'Precio especial');
+      if (v.desde_cantidad <= 0 || v.precio_especial < 0) throw new Error('Revise la cantidad y el precio especial');
+    }
+    const inicio = datos.inicio || null;
+    const fin = datos.fin || null;
+    if (inicio && fin && inicio > fin) throw new Error('La fecha de inicio es posterior a la de término');
+    const activo = datos.activo === undefined ? 1 : datos.activo ? 1 : 0;
+    return this.transaccion(() => {
+      const valores = [nombre, datos.tipo, productoId, categoria, v.porcentaje, v.lleva, v.paga, v.desde_cantidad, v.precio_especial, inicio, fin, activo];
+      if (datos.id) {
+        this.ejecutar(
+          `UPDATE promociones SET nombre=?, tipo=?, producto_id=?, categoria=?, porcentaje=?, lleva=?, paga=?,
+             desde_cantidad=?, precio_especial=?, inicio=?, fin=?, activo=? WHERE id=?`,
+          [...valores, Number(datos.id)]
+        );
+        return this.uno('SELECT * FROM promociones WHERE id = ?', [Number(datos.id)]);
+      }
+      this.ejecutar(
+        `INSERT INTO promociones (nombre, tipo, producto_id, categoria, porcentaje, lleva, paga, desde_cantidad,
+           precio_especial, inicio, fin, activo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        valores
+      );
+      return this.uno('SELECT * FROM promociones WHERE id = ?', [this.ultimoId()]);
+    });
+  }
+
+  _promocionesVigentes() {
+    const hoy = ahora().slice(0, 10);
+    return this.todos(
+      `SELECT * FROM promociones WHERE activo = 1 AND (inicio IS NULL OR inicio = '' OR inicio <= ?)
+       AND (fin IS NULL OR fin = '' OR fin >= ?)`,
+      [hoy, hoy]
+    );
+  }
+
+  // Descuento que da una promoción a una línea (0 si no aplica).
+  static _descuentoPromo(pr, cantidad, precio) {
+    const bruto = Math.round(cantidad * precio);
+    if (pr.tipo === 'porcentaje') return Math.round((bruto * pr.porcentaje) / 100);
+    if (pr.tipo === 'nxm') {
+      if (!Number.isInteger(cantidad)) return 0;
+      return Math.floor(cantidad / pr.lleva) * (pr.lleva - pr.paga) * precio;
+    }
+    if (pr.tipo === 'mayorista' && cantidad >= pr.desde_cantidad) {
+      return Math.max(0, bruto - Math.round(cantidad * pr.precio_especial));
+    }
+    return 0;
+  }
+
+  // Calcula una venta sin guardarla: precios, promociones, descuentos y total.
+  // La pantalla lo usa para mostrar el pedido; registrarVenta usa el mismo cálculo.
+  calcularVenta({ items, descuento = null }) {
+    if (!Array.isArray(items)) throw new Error('La venta no tiene productos');
+    const promos = this._promocionesVigentes();
     const lineas = items.map((it) => {
       const p = this.productoPorId(it.producto_id);
       if (!p) throw new Error('Producto no encontrado');
       const cantidad = numero(it.cantidad, 'Cantidad');
       if (cantidad <= 0) throw new Error(`Cantidad no válida para ${p.nombre}`);
       // El precio se toma de la base, no de la pantalla, salvo que se haya cambiado a mano.
-      const precio = it.precio === undefined ? p.precio : entero(it.precio, 'Precio');
+      const precio = it.precio === undefined || it.precio === null ? p.precio : entero(it.precio, 'Precio');
       if (precio < 0) throw new Error('El precio no puede ser negativo');
-      return { p, cantidad, precio, subtotal: Math.round(cantidad * precio) };
+      const bruto = Math.round(cantidad * precio);
+      const pct = Number(it.descuento_pct) || 0;
+      if (pct < 0 || pct > 100) throw new Error('El descuento debe estar entre 0 y 100 %');
+      const manual = Math.round((bruto * pct) / 100);
+      let promo = 0;
+      let nombrePromo = '';
+      for (const pr of promos) {
+        if (pr.producto_id ? pr.producto_id !== p.id : pr.categoria !== p.categoria) continue;
+        const d = BaseDatos._descuentoPromo(pr, cantidad, precio);
+        if (d > promo) {
+          promo = d;
+          nombrePromo = pr.nombre;
+        }
+      }
+      // No se suman: se aplica el mayor entre el descuento manual y la promoción.
+      const usaPromo = promo > manual;
+      const desc = Math.min(bruto, usaPromo ? promo : manual);
+      return {
+        p,
+        producto_id: p.id,
+        nombre: nombreCompleto(p),
+        cantidad,
+        precio,
+        bruto,
+        descuento: desc,
+        descuento_manual: usaPromo ? 0 : desc,
+        promocion: usaPromo ? nombrePromo : '',
+        subtotal: bruto - desc,
+      };
     });
-    const total = lineas.reduce((s, l) => s + l.subtotal, 0);
-    let pagoCon = entero(pago_con || 0, 'Pagó con');
-    let vuelto = 0;
-    if (medio_pago === 'efectivo') {
-      if (pagoCon === 0) pagoCon = total;
-      if (pagoCon < total) throw new Error('El monto recibido es menor que el total');
-      vuelto = pagoCon - total;
-    } else {
-      pagoCon = total;
+    const bruto = lineas.reduce((s, l) => s + l.bruto, 0);
+    const subtotal = lineas.reduce((s, l) => s + l.subtotal, 0);
+    let descVenta = 0;
+    if (descuento && Number(descuento.valor) > 0) {
+      if (descuento.tipo === 'porcentaje') {
+        const pct = numero(descuento.valor, 'Descuento');
+        if (pct > 100) throw new Error('El descuento no puede pasar de 100 %');
+        descVenta = Math.round((subtotal * pct) / 100);
+      } else {
+        descVenta = Math.min(subtotal, entero(descuento.valor, 'Descuento'));
+      }
+    }
+    const manuales = lineas.reduce((s, l) => s + l.descuento_manual, 0) + descVenta;
+    return {
+      lineas: lineas.map(({ p, ...l }) => l),
+      _lineas: lineas,
+      bruto,
+      subtotal,
+      descuento: descVenta,
+      descuentoManualPct: bruto ? Math.round((manuales / bruto) * 1000) / 10 : 0,
+      ahorroPromociones: lineas.reduce((s, l) => s + (l.promocion ? l.descuento : 0), 0),
+      total: subtotal - descVenta,
+    };
+  }
+
+  // ---------- ventas ----------
+  // pagos: [{ medio, monto, referencia }] (referencia = código del vale). Para efectivo, monto es lo que entregó el cliente.
+  // max_descuento_pct: tope de descuento manual del cajero (null = sin tope, administrador).
+  registrarVenta({
+    items,
+    medio_pago,
+    pago_con = 0,
+    pagos = null,
+    descuento = null,
+    cliente_id = null,
+    usuario_id = null,
+    max_descuento_pct = null,
+    autoriza_id = null,
+  }) {
+    const caja = this.cajaAbierta();
+    if (!caja) throw new Error('Debe abrir la caja antes de vender');
+    if (!Array.isArray(items) || items.length === 0) throw new Error('La venta no tiene productos');
+    const calc = this.calcularVenta({ items, descuento });
+    if (max_descuento_pct !== null && calc.descuentoManualPct > max_descuento_pct) {
+      throw new Error(`El descuento (${calc.descuentoManualPct} %) supera el máximo permitido al cajero (${max_descuento_pct} %). Pida autorización.`);
+    }
+    const total = calc.total;
+    const cliente = cliente_id ? this.uno('SELECT * FROM clientes WHERE id = ? AND activo = 1', [cliente_id]) : null;
+    if (cliente_id && !cliente) throw new Error('Cliente no encontrado');
+
+    // Medios de pago: compatibilidad con un solo medio (medio_pago + pago_con).
+    let lista = pagos;
+    if (!Array.isArray(lista) || lista.length === 0) {
+      if (!MEDIOS_PAGO.includes(medio_pago)) throw new Error('Medio de pago no válido');
+      lista = [{ medio: medio_pago, monto: medio_pago === 'efectivo' ? entero(pago_con || 0, 'Pagó con') || total : total }];
+    }
+    lista = lista.map((pg) => {
+      if (!MEDIOS_PAGO.includes(pg.medio)) throw new Error('Medio de pago no válido');
+      const monto = entero(pg.monto, 'Monto');
+      if (monto < 0) throw new Error('Los montos no pueden ser negativos');
+      return { medio: pg.medio, monto, referencia: String(pg.referencia || '').trim().toUpperCase() };
+    }).filter((pg) => pg.monto > 0 || total === 0);
+    const noEfectivo = lista.filter((pg) => pg.medio !== 'efectivo').reduce((s, pg) => s + pg.monto, 0);
+    const efectivo = lista.filter((pg) => pg.medio === 'efectivo').reduce((s, pg) => s + pg.monto, 0);
+    if (noEfectivo > total) throw new Error('Los pagos con tarjeta, transferencia, vale o cuenta superan el total');
+    if (noEfectivo + efectivo < total) {
+      throw new Error(lista.length === 1 && efectivo ? 'El monto recibido es menor que el total' : `Faltan ${total - noEfectivo - efectivo} por pagar`);
+    }
+    const vuelto = noEfectivo + efectivo - total;
+    // Validaciones de vales y cuenta corriente.
+    for (const pg of lista) {
+      if (pg.medio === 'vale') {
+        const vale = this.uno('SELECT * FROM vales WHERE codigo = ?', [pg.referencia]);
+        if (!vale) throw new Error(`El vale ${pg.referencia || ''} no existe`);
+        if (vale.saldo < pg.monto) throw new Error(`El vale ${vale.codigo} tiene saldo ${vale.saldo}`);
+      }
+      if (pg.medio === 'cuenta') {
+        if (!cliente) throw new Error('Para vender a cuenta (fiado) elija el cliente');
+        const saldo = this.saldoCliente(cliente.id);
+        if (saldo + pg.monto > cliente.limite_credito) {
+          throw new Error(`${cliente.nombre} supera su límite de crédito (debe ${saldo}, límite ${cliente.limite_credito})`);
+        }
+      }
     }
 
+    const bodega = this.bodegaVenta();
     const ventaId = this.transaccion(() => {
       this.ejecutar(
-        `INSERT INTO ventas (fecha, caja_id, total, medio_pago, pago_con, vuelto, usuario_id, bodega_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [ahora(), caja.id, total, medio_pago, pagoCon, vuelto, usuario_id, bodega.id]
+        `INSERT INTO ventas (fecha, caja_id, total, medio_pago, pago_con, vuelto, usuario_id, bodega_id, subtotal, descuento,
+           cliente_id, autoriza_descuento)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          ahora(),
+          caja.id,
+          total,
+          lista.length === 1 ? lista[0].medio : 'mixto',
+          efectivo,
+          vuelto,
+          usuario_id,
+          bodega.id,
+          calc.subtotal,
+          calc.descuento,
+          cliente ? cliente.id : null,
+          autoriza_id,
+        ]
       );
       const id = this.ultimoId();
-      for (const l of lineas) {
+      for (const l of calc._lineas) {
         this.ejecutar(
-          `INSERT INTO venta_items (venta_id, producto_id, codigo, nombre, cantidad, precio, subtotal)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [id, l.p.id, l.p.codigo, nombreCompleto(l.p), l.cantidad, l.precio, l.subtotal]
+          `INSERT INTO venta_items (venta_id, producto_id, codigo, nombre, cantidad, precio, subtotal, descuento, promocion, costo)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [id, l.p.id, l.p.codigo, l.nombre, l.cantidad, l.precio, l.subtotal, l.descuento, l.promocion, l.p.costo]
         );
         this._mover(l.p.id, 'venta', -l.cantidad, `V-${id}`, '', { bodegaId: bodega.id, usuarioId: usuario_id });
+      }
+      for (const pg of lista) {
+        // El efectivo se guarda neto del vuelto: la suma de los pagos es el total de la venta.
+        const monto = pg.medio === 'efectivo' ? pg.monto - Math.min(vuelto, pg.monto) : pg.monto;
+        this.ejecutar('INSERT INTO venta_pagos (venta_id, medio, monto, referencia) VALUES (?, ?, ?, ?)', [id, pg.medio, monto, pg.referencia]);
+        if (pg.medio === 'vale') this.ejecutar('UPDATE vales SET saldo = saldo - ? WHERE codigo = ?', [pg.monto, pg.referencia]);
       }
       return id;
     });
@@ -937,9 +1346,16 @@ class BaseDatos {
   obtenerVenta(id) {
     const venta = this.uno('SELECT * FROM ventas WHERE id = ?', [id]);
     if (!venta) throw new Error('Venta no encontrada');
-    venta.items = this.todos('SELECT * FROM venta_items WHERE venta_id = ? ORDER BY id', [id]);
+    venta.items = this.todos(
+      `SELECT i.*, COALESCE((SELECT SUM(d.cantidad) FROM devolucion_items d WHERE d.venta_item_id = i.id), 0) AS devuelto
+       FROM venta_items i WHERE i.venta_id = ? ORDER BY i.id`,
+      [id]
+    );
+    venta.pagos = this.todos('SELECT medio, monto, referencia FROM venta_pagos WHERE venta_id = ? ORDER BY id', [id]);
+    venta.devoluciones = this.todos('SELECT * FROM devoluciones WHERE venta_id = ? ORDER BY id', [id]);
     venta.cajero = this._nombreUsuario(venta.usuario_id);
     venta.nombre_anulo = this._nombreUsuario(venta.anulada_por);
+    venta.cliente = venta.cliente_id ? (this.uno('SELECT nombre FROM clientes WHERE id = ?', [venta.cliente_id]) || {}).nombre : '';
     return venta;
   }
 
@@ -947,7 +1363,8 @@ class BaseDatos {
     const venta = this.obtenerVenta(id);
     if (venta.anulada) throw new Error('La venta ya está anulada');
     const caja = this.uno('SELECT * FROM cajas WHERE id = ?', [venta.caja_id]);
-    if (caja.cierre) throw new Error('No se puede anular: la caja de esa venta ya está cerrada');
+    if (caja.cierre) throw new Error('No se puede anular: la caja de esa venta ya está cerrada. Haga una devolución.');
+    if (venta.devoluciones.length) throw new Error('La venta tiene devoluciones: no se puede anular');
     this.transaccion(() => {
       this.ejecutar('UPDATE ventas SET anulada = 1, motivo_anulacion = ?, anulada_por = ? WHERE id = ?', [
         String(motivo),
@@ -964,45 +1381,434 @@ class BaseDatos {
           });
         }
       }
+      for (const pg of venta.pagos) {
+        if (pg.medio === 'vale') this.ejecutar('UPDATE vales SET saldo = saldo + ? WHERE codigo = ?', [pg.monto, pg.referencia]);
+      }
     });
     return this.obtenerVenta(id);
   }
 
+  // ---------- devoluciones y cambios ----------
+  // items: [{ venta_item_id, cantidad, reingresa }]. medio: cómo se devuelve el dinero.
+  // "vale" crea un vale de cambio con saldo para usar en otra compra.
+  devolver({ venta_id, items, medio, motivo = '', usuario_id = null, autoriza_id = null }) {
+    const caja = this.cajaAbierta();
+    if (!caja) throw new Error('Abra la caja para registrar la devolución');
+    const venta = this.obtenerVenta(venta_id);
+    if (venta.anulada) throw new Error('La venta está anulada');
+    if (!MEDIOS_DEVOLUCION.includes(medio)) throw new Error('Forma de devolución no válida');
+    if (medio === 'cuenta' && !venta.cliente_id) throw new Error('La venta no tiene cliente: no se puede abonar a su cuenta');
+    if (!Array.isArray(items) || !items.length) throw new Error('Elija qué productos se devuelven');
+    const mot = String(motivo || '').trim();
+    if (!mot) throw new Error('Escriba el motivo de la devolución');
+    // El descuento general de la venta se reparte en proporción a cada línea.
+    const factor = venta.subtotal ? (venta.subtotal - (venta.descuento || 0)) / venta.subtotal : 1;
+    const lineas = items
+      .filter((it) => Number(it.cantidad) > 0)
+      .map((it) => {
+        const vi = venta.items.find((x) => x.id === Number(it.venta_item_id));
+        if (!vi) throw new Error('El producto no es de esta venta');
+        const cantidad = numero(it.cantidad, 'Cantidad');
+        if (cantidad > vi.cantidad - vi.devuelto + 1e-9) throw new Error(`De "${vi.nombre}" se pueden devolver como máximo ${vi.cantidad - vi.devuelto}`);
+        const monto = Math.round(((vi.subtotal * cantidad) / vi.cantidad) * factor);
+        return { vi, cantidad, monto, reingresa: it.reingresa === undefined ? true : !!it.reingresa };
+      });
+    if (!lineas.length) throw new Error('Elija qué productos se devuelven');
+    const total = lineas.reduce((s, l) => s + l.monto, 0);
+    return this.transaccion(() => {
+      let codigo = '';
+      if (medio === 'vale') {
+        do codigo = `VC${crypto.randomInt(100000, 999999)}`;
+        while (this.uno('SELECT id FROM vales WHERE codigo = ?', [codigo]));
+      }
+      this.ejecutar(
+        `INSERT INTO devoluciones (fecha, venta_id, caja_id, usuario_id, autoriza_id, total, medio, motivo, vale_codigo)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [ahora(), venta.id, caja.id, usuario_id, autoriza_id, total, medio, mot, codigo]
+      );
+      const id = this.ultimoId();
+      for (const l of lineas) {
+        this.ejecutar(
+          `INSERT INTO devolucion_items (devolucion_id, venta_item_id, producto_id, nombre, cantidad, monto, reingresa)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [id, l.vi.id, l.vi.producto_id, l.vi.nombre, l.cantidad, l.monto, l.reingresa ? 1 : 0]
+        );
+        if (l.vi.producto_id) {
+          if (l.reingresa) {
+            this._mover(l.vi.producto_id, 'devolucion', l.cantidad, `D-${id}`, mot, { usuarioId: usuario_id });
+          } else {
+            // Llega dañado: entra y sale como merma, para que quede registrado.
+            this._mover(l.vi.producto_id, 'devolucion', l.cantidad, `D-${id}`, mot, { usuarioId: usuario_id });
+            this._mover(l.vi.producto_id, 'merma', -l.cantidad, 'dañado', `Devolución D-${id}`, { usuarioId: usuario_id });
+          }
+        }
+      }
+      if (medio === 'vale') {
+        this.ejecutar('INSERT INTO vales (codigo, monto, saldo, creado, devolucion_id, cliente_id) VALUES (?, ?, ?, ?, ?, ?)', [
+          codigo,
+          total,
+          total,
+          ahora(),
+          id,
+          venta.cliente_id,
+        ]);
+      }
+      return this.obtenerDevolucion(id);
+    });
+  }
+
+  obtenerDevolucion(id) {
+    const d = this.uno('SELECT * FROM devoluciones WHERE id = ?', [id]);
+    if (!d) throw new Error('Devolución no encontrada');
+    d.items = this.todos('SELECT * FROM devolucion_items WHERE devolucion_id = ? ORDER BY id', [id]);
+    d.usuario = this._nombreUsuario(d.usuario_id);
+    d.autoriza = this._nombreUsuario(d.autoriza_id);
+    return d;
+  }
+
+  consultarVale(codigo) {
+    const v = this.uno('SELECT * FROM vales WHERE codigo = ?', [String(codigo || '').trim().toUpperCase()]);
+    if (!v) throw new Error('El vale no existe');
+    return v;
+  }
+
   ventasDeCaja(cajaId) {
     return this.todos(
-      `SELECT v.*, u.nombre AS cajero FROM ventas v LEFT JOIN usuarios u ON u.id = v.usuario_id
+      `SELECT v.*, u.nombre AS cajero, c.nombre AS cliente FROM ventas v
+       LEFT JOIN usuarios u ON u.id = v.usuario_id LEFT JOIN clientes c ON c.id = v.cliente_id
        WHERE v.caja_id = ? ORDER BY v.id DESC`,
       [cajaId]
     );
   }
 
-  // Lo vendido en un día ("AAAA-MM-DD"): cada venta, totales por medio de pago y productos.
+  // Busca ventas para devoluciones: por número o por día.
+  buscarVentas({ numero: n, dia } = {}) {
+    if (n) return this.todos('SELECT v.*, u.nombre AS cajero FROM ventas v LEFT JOIN usuarios u ON u.id = v.usuario_id WHERE v.id = ?', [Number(n)]);
+    const [a, b] = this._rango(dia, dia);
+    return this.todos(
+      `SELECT v.*, u.nombre AS cajero FROM ventas v LEFT JOIN usuarios u ON u.id = v.usuario_id
+       WHERE v.fecha BETWEEN ? AND ? ORDER BY v.id DESC`,
+      [a, b]
+    );
+  }
+
+  // Lo vendido en un día ("AAAA-MM-DD"): cada venta, totales por medio de pago, devoluciones y productos.
   ventasDelDia(dia) {
     const [a, b] = this._rango(dia, dia);
     const ventas = this.todos(
-      `SELECT v.*, u.nombre AS cajero,
+      `SELECT v.*, u.nombre AS cajero, c.nombre AS cliente,
               (SELECT SUM(cantidad) FROM venta_items i WHERE i.venta_id = v.id) AS unidades
-       FROM ventas v LEFT JOIN usuarios u ON u.id = v.usuario_id
+       FROM ventas v LEFT JOIN usuarios u ON u.id = v.usuario_id LEFT JOIN clientes c ON c.id = v.cliente_id
        WHERE v.fecha BETWEEN ? AND ? ORDER BY v.id DESC`,
       [a, b]
     );
     const validas = ventas.filter((v) => !v.anulada);
-    const porMedio = {};
-    for (const m of MEDIOS_PAGO) porMedio[m] = { cantidad: 0, total: 0 };
-    for (const v of validas) {
-      porMedio[v.medio_pago].cantidad++;
-      porMedio[v.medio_pago].total += v.total;
-    }
     const anuladas = ventas.filter((v) => v.anulada);
+    const devoluciones = this._devoluciones('d.fecha BETWEEN ? AND ?', [a, b]);
+    const totalVentas = validas.reduce((s, v) => s + v.total, 0);
     return {
       dia,
       ventas,
-      porMedio,
+      porMedio: this._porMedio('v.fecha BETWEEN ? AND ?', [a, b]),
       cantidadVentas: validas.length,
-      totalVentas: validas.reduce((s, v) => s + v.total, 0),
+      totalVentas,
+      descuentos: validas.reduce((s, v) => s + (v.descuento || 0), 0),
       anuladas: { cantidad: anuladas.length, total: anuladas.reduce((s, v) => s + v.total, 0) },
+      devoluciones,
+      totalNeto: totalVentas - devoluciones.total,
       productos: this._productosVendidos('v.fecha BETWEEN ? AND ?', [a, b]),
     };
+  }
+
+  // ---------- clientes y cuenta corriente ----------
+  listarClientes(texto = '', { incluirInactivos = false } = {}) {
+    const t = String(texto || '').trim();
+    const like = `%${t.replace(/[%_]/g, (c) => '\\' + c)}%`;
+    return this.todos(
+      `SELECT * FROM clientes WHERE ${incluirInactivos ? '1=1' : 'activo = 1'}
+       ${t ? "AND (nombre LIKE ? ESCAPE '\\' OR rut LIKE ? ESCAPE '\\' OR telefono LIKE ? ESCAPE '\\')" : ''}
+       ORDER BY nombre LIMIT 300`,
+      t ? [like, like, like] : []
+    ).map((c) => ({ ...c, saldo: this.saldoCliente(c.id) }));
+  }
+
+  guardarCliente(datos) {
+    const nombre = String(datos.nombre || '').trim();
+    if (!nombre) throw new Error('El cliente necesita un nombre');
+    const rut = String(datos.rut || '').trim();
+    if (rut) {
+      const otro = this.uno('SELECT id FROM clientes WHERE rut = ?', [rut]);
+      if (otro && otro.id !== Number(datos.id || 0)) throw new Error(`Ya existe un cliente con RUT ${rut}`);
+    }
+    const limite = entero(datos.limite_credito || 0, 'Límite de crédito');
+    if (limite < 0) throw new Error('El límite de crédito no puede ser negativo');
+    const campos = [nombre, rut, String(datos.telefono || ''), String(datos.email || ''), String(datos.direccion || ''), String(datos.notas || ''), limite, datos.activo === undefined ? 1 : datos.activo ? 1 : 0];
+    return this.transaccion(() => {
+      if (datos.id) {
+        this.ejecutar('UPDATE clientes SET nombre=?, rut=?, telefono=?, email=?, direccion=?, notas=?, limite_credito=?, activo=? WHERE id=?', [...campos, Number(datos.id)]);
+        return this.uno('SELECT * FROM clientes WHERE id = ?', [Number(datos.id)]);
+      }
+      this.ejecutar('INSERT INTO clientes (nombre, rut, telefono, email, direccion, notas, limite_credito, activo, creado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [...campos, ahora()]);
+      return this.uno('SELECT * FROM clientes WHERE id = ?', [this.ultimoId()]);
+    });
+  }
+
+  // Lo que el cliente debe: ventas a cuenta - devoluciones a su cuenta - abonos.
+  saldoCliente(id) {
+    const fiado = this.uno(
+      `SELECT COALESCE(SUM(p.monto), 0) AS t FROM venta_pagos p JOIN ventas v ON v.id = p.venta_id
+       WHERE v.cliente_id = ? AND v.anulada = 0 AND p.medio = 'cuenta'`,
+      [id]
+    ).t;
+    const devuelto = this.uno(
+      `SELECT COALESCE(SUM(d.total), 0) AS t FROM devoluciones d JOIN ventas v ON v.id = d.venta_id
+       WHERE v.cliente_id = ? AND d.medio = 'cuenta'`,
+      [id]
+    ).t;
+    const abonado = this.uno('SELECT COALESCE(SUM(monto), 0) AS t FROM abonos WHERE cliente_id = ?', [id]).t;
+    return fiado - devuelto - abonado;
+  }
+
+  fichaCliente(id) {
+    const c = this.uno('SELECT * FROM clientes WHERE id = ?', [id]);
+    if (!c) throw new Error('Cliente no encontrado');
+    c.saldo = this.saldoCliente(id);
+    c.ventas = this.todos(
+      `SELECT v.*, (SELECT COALESCE(SUM(monto),0) FROM venta_pagos p WHERE p.venta_id = v.id AND p.medio = 'cuenta') AS a_cuenta
+       FROM ventas v WHERE v.cliente_id = ? ORDER BY v.id DESC LIMIT 200`,
+      [id]
+    );
+    c.abonos = this.todos('SELECT a.*, u.nombre AS usuario FROM abonos a LEFT JOIN usuarios u ON u.id = a.usuario_id WHERE a.cliente_id = ? ORDER BY a.id DESC', [id]);
+    c.totalComprado = c.ventas.filter((v) => !v.anulada).reduce((s, v) => s + v.total, 0);
+    c.productos = this.todos(
+      `SELECT i.nombre, SUM(i.cantidad) AS cantidad, SUM(i.subtotal) AS total FROM venta_items i JOIN ventas v ON v.id = i.venta_id
+       WHERE v.cliente_id = ? AND v.anulada = 0 GROUP BY i.producto_id, i.nombre ORDER BY total DESC LIMIT 20`,
+      [id]
+    );
+    return c;
+  }
+
+  // Pago de un cliente a su cuenta. Si es en efectivo, entra a la caja abierta.
+  registrarAbono({ cliente_id, monto, medio = 'efectivo', nota = '', usuario_id = null }) {
+    const c = this.uno('SELECT * FROM clientes WHERE id = ?', [cliente_id]);
+    if (!c) throw new Error('Cliente no encontrado');
+    const m = entero(monto, 'Monto');
+    if (m <= 0) throw new Error('El monto debe ser mayor que cero');
+    if (!['efectivo', 'debito', 'credito', 'transferencia'].includes(medio)) throw new Error('Medio de pago no válido');
+    const saldo = this.saldoCliente(c.id);
+    if (m > saldo) throw new Error(`${c.nombre} debe ${saldo}: el abono no puede ser mayor`);
+    const caja = this.cajaAbierta();
+    if (medio === 'efectivo' && !caja) throw new Error('Abra la caja para recibir efectivo');
+    return this.transaccion(() => {
+      this.ejecutar('INSERT INTO abonos (cliente_id, fecha, monto, medio, caja_id, usuario_id, nota) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+        c.id,
+        ahora(),
+        m,
+        medio,
+        caja ? caja.id : null,
+        usuario_id,
+        String(nota),
+      ]);
+      return { id: this.ultimoId(), saldo: this.saldoCliente(c.id) };
+    });
+  }
+
+  cuentasPorCobrar() {
+    return this.todos('SELECT * FROM clientes ORDER BY nombre')
+      .map((c) => ({ ...c, saldo: this.saldoCliente(c.id) }))
+      .filter((c) => c.saldo !== 0)
+      .sort((a, b) => b.saldo - a.saldo);
+  }
+
+  // ---------- proveedores y órdenes de compra ----------
+  listarProveedores(texto = '', { incluirInactivos = false } = {}) {
+    const t = String(texto || '').trim();
+    const like = `%${t.replace(/[%_]/g, (c) => '\\' + c)}%`;
+    return this.todos(
+      `SELECT pv.*, (SELECT COUNT(*) FROM ordenes_compra o WHERE o.proveedor_id = pv.id AND o.estado IN ('pendiente','parcial')) AS ordenes_abiertas
+       FROM proveedores pv WHERE ${incluirInactivos ? '1=1' : 'activo = 1'}
+       ${t ? "AND (nombre LIKE ? ESCAPE '\\' OR rut LIKE ? ESCAPE '\\')" : ''} ORDER BY nombre`,
+      t ? [like, like] : []
+    );
+  }
+
+  guardarProveedor(datos) {
+    const nombre = String(datos.nombre || '').trim();
+    if (!nombre) throw new Error('El proveedor necesita un nombre');
+    const rut = String(datos.rut || '').trim();
+    if (rut) {
+      const otro = this.uno('SELECT id FROM proveedores WHERE rut = ?', [rut]);
+      if (otro && otro.id !== Number(datos.id || 0)) throw new Error(`Ya existe un proveedor con RUT ${rut}`);
+    }
+    const campos = [nombre, rut, String(datos.contacto || ''), String(datos.telefono || ''), String(datos.email || ''), String(datos.direccion || ''), String(datos.notas || ''), datos.activo === undefined ? 1 : datos.activo ? 1 : 0];
+    return this.transaccion(() => {
+      if (datos.id) {
+        this.ejecutar('UPDATE proveedores SET nombre=?, rut=?, contacto=?, telefono=?, email=?, direccion=?, notas=?, activo=? WHERE id=?', [...campos, Number(datos.id)]);
+        return this.uno('SELECT * FROM proveedores WHERE id = ?', [Number(datos.id)]);
+      }
+      this.ejecutar('INSERT INTO proveedores (nombre, rut, contacto, telefono, email, direccion, notas, activo, creado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [...campos, ahora()]);
+      return this.uno('SELECT * FROM proveedores WHERE id = ?', [this.ultimoId()]);
+    });
+  }
+
+  fichaProveedor(id) {
+    const pv = this.uno('SELECT * FROM proveedores WHERE id = ?', [id]);
+    if (!pv) throw new Error('Proveedor no encontrado');
+    pv.precios = this.todos(
+      `SELECT pp.*, p.nombre, p.variante, p.codigo, p.costo AS costo_actual FROM proveedor_precios pp
+       JOIN productos p ON p.id = pp.producto_id WHERE pp.proveedor_id = ? ORDER BY p.nombre, p.variante`,
+      [id]
+    );
+    pv.ordenes = this.listarOrdenes({ proveedor_id: id });
+    pv.totalComprado = this.uno(
+      `SELECT COALESCE(SUM(i.recibido * i.costo), 0) AS t FROM oc_items i JOIN ordenes_compra o ON o.id = i.oc_id
+       WHERE o.proveedor_id = ? AND o.estado <> 'anulada'`,
+      [id]
+    ).t;
+    return pv;
+  }
+
+  _precioProveedor(proveedorId, productoId, costo) {
+    this.ejecutar('INSERT OR REPLACE INTO proveedor_precios (proveedor_id, producto_id, costo, fecha) VALUES (?, ?, ?, ?)', [
+      proveedorId,
+      productoId,
+      costo,
+      ahora(),
+    ]);
+  }
+
+  crearOrden({ proveedor_id, bodega_id = null, items, nota = '', usuario_id = null }) {
+    const pv = this.uno('SELECT * FROM proveedores WHERE id = ? AND activo = 1', [proveedor_id]);
+    if (!pv) throw new Error('Elija el proveedor');
+    const bodega = this._bodega(bodega_id);
+    if (!Array.isArray(items) || !items.length) throw new Error('Agregue al menos un producto');
+    const lineas = items.map((it) => {
+      const p = this.productoPorId(it.producto_id);
+      if (!p) throw new Error('Producto no encontrado');
+      const cantidad = numero(it.cantidad, 'Cantidad');
+      if (cantidad <= 0) throw new Error('Las cantidades deben ser mayores que cero');
+      const costo = entero(it.costo ?? p.costo, 'Costo');
+      return { p, cantidad, costo };
+    });
+    return this.transaccion(() => {
+      this.ejecutar(
+        "INSERT INTO ordenes_compra (proveedor_id, fecha, estado, bodega_id, nota, usuario_id) VALUES (?, ?, 'pendiente', ?, ?, ?)",
+        [pv.id, ahora(), bodega.id, String(nota), usuario_id]
+      );
+      const id = this.ultimoId();
+      for (const l of lineas) {
+        this.ejecutar('INSERT INTO oc_items (oc_id, producto_id, nombre, cantidad, costo, recibido) VALUES (?, ?, ?, ?, ?, 0)', [
+          id,
+          l.p.id,
+          nombreCompleto(l.p),
+          l.cantidad,
+          l.costo,
+        ]);
+      }
+      return this.obtenerOrden(id);
+    });
+  }
+
+  listarOrdenes({ estado = '', proveedor_id = null } = {}) {
+    const filtros = [];
+    const params = [];
+    if (estado === 'abiertas') filtros.push("o.estado IN ('pendiente','parcial')");
+    else if (estado) {
+      filtros.push('o.estado = ?');
+      params.push(estado);
+    }
+    if (proveedor_id) {
+      filtros.push('o.proveedor_id = ?');
+      params.push(proveedor_id);
+    }
+    return this.todos(
+      `SELECT o.*, pv.nombre AS proveedor, b.nombre AS bodega,
+              (SELECT COALESCE(SUM(cantidad * costo), 0) FROM oc_items i WHERE i.oc_id = o.id) AS total,
+              (SELECT COUNT(*) FROM oc_items i WHERE i.oc_id = o.id) AS productos
+       FROM ordenes_compra o JOIN proveedores pv ON pv.id = o.proveedor_id JOIN bodegas b ON b.id = o.bodega_id
+       ${filtros.length ? 'WHERE ' + filtros.join(' AND ') : ''} ORDER BY o.id DESC LIMIT 200`,
+      params
+    );
+  }
+
+  obtenerOrden(id) {
+    const o = this.listarOrdenes().find((x) => x.id === id) || this.uno('SELECT * FROM ordenes_compra WHERE id = ?', [id]);
+    if (!o) throw new Error('Orden de compra no encontrada');
+    const full = this.todos(
+      `SELECT o.*, pv.nombre AS proveedor, pv.rut AS proveedor_rut, pv.telefono AS proveedor_telefono, pv.email AS proveedor_email,
+              b.nombre AS bodega
+       FROM ordenes_compra o JOIN proveedores pv ON pv.id = o.proveedor_id JOIN bodegas b ON b.id = o.bodega_id WHERE o.id = ?`,
+      [id]
+    )[0];
+    full.items = this.todos(
+      `SELECT i.*, p.codigo, p.unidad FROM oc_items i LEFT JOIN productos p ON p.id = i.producto_id WHERE i.oc_id = ? ORDER BY i.id`,
+      [id]
+    );
+    full.total = full.items.reduce((s, i) => s + Math.round(i.cantidad * i.costo), 0);
+    full.recepciones = this.todos('SELECT * FROM recepciones WHERE oc_id = ? ORDER BY id', [id]);
+    return full;
+  }
+
+  // Recepción: lo que realmente llegó. Suma stock en la bodega de la orden y actualiza costos.
+  recibirOrden({ oc_id, items, referencia = '', usuario_id = null }) {
+    const o = this.obtenerOrden(oc_id);
+    if (!['pendiente', 'parcial'].includes(o.estado)) throw new Error('La orden no está pendiente');
+    const lineas = (items || []).filter((it) => Number(it.cantidad) > 0);
+    if (!lineas.length) throw new Error('Escriba las cantidades que llegaron');
+    return this.transaccion(() => {
+      this.ejecutar('INSERT INTO recepciones (oc_id, fecha, referencia, usuario_id) VALUES (?, ?, ?, ?)', [
+        o.id,
+        ahora(),
+        String(referencia),
+        usuario_id,
+      ]);
+      const recId = this.ultimoId();
+      for (const it of lineas) {
+        const oi = o.items.find((x) => x.producto_id === Number(it.producto_id));
+        if (!oi) throw new Error('Ese producto no está en la orden');
+        const cantidad = numero(it.cantidad, 'Cantidad');
+        const costo = it.costo === undefined || it.costo === '' ? oi.costo : entero(it.costo, 'Costo');
+        this._mover(oi.producto_id, 'entrada', cantidad, `OC-${o.id}${referencia ? ` ${referencia}` : ''}`, `Recepción ${recId}`, {
+          bodegaId: o.bodega_id,
+          usuarioId: usuario_id,
+        });
+        this.ejecutar('UPDATE oc_items SET recibido = recibido + ?, costo = ? WHERE oc_id = ? AND producto_id = ?', [cantidad, costo, o.id, oi.producto_id]);
+        this.ejecutar('UPDATE productos SET costo = ? WHERE id = ?', [costo, oi.producto_id]);
+        this._precioProveedor(o.proveedor_id, oi.producto_id, costo);
+        if (it.vence) {
+          this.ejecutar('UPDATE productos SET vence = ? WHERE id = ? AND (vence IS NULL OR vence > ?)', [String(it.vence), oi.producto_id, String(it.vence)]);
+        }
+      }
+      const pendiente = this.uno('SELECT COUNT(*) AS n FROM oc_items WHERE oc_id = ? AND recibido < cantidad', [o.id]).n;
+      this.ejecutar('UPDATE ordenes_compra SET estado = ? WHERE id = ?', [pendiente ? 'parcial' : 'recibida', o.id]);
+      return this.obtenerOrden(o.id);
+    });
+  }
+
+  // Cierra una orden parcial (lo que falta ya no llegará) o anula una pendiente.
+  cerrarOrden(id, { anular = false } = {}) {
+    const o = this.obtenerOrden(id);
+    if (!['pendiente', 'parcial'].includes(o.estado)) throw new Error('La orden no está abierta');
+    if (anular && o.estado !== 'pendiente') throw new Error('Solo se puede anular una orden que no ha recibido nada');
+    this.transaccion(() => this.ejecutar('UPDATE ordenes_compra SET estado = ? WHERE id = ?', [anular ? 'anulada' : 'recibida', id]));
+    return this.obtenerOrden(id);
+  }
+
+  // Arma órdenes de compra (una por proveedor) con el sugerido de compra.
+  // Cada producto va al último proveedor que se lo vendió; los demás quedan sin asignar.
+  sugeridoPorProveedor() {
+    const grupos = new Map();
+    for (const p of this.sugeridoCompra()) {
+      const pp = this.uno(
+        `SELECT pp.proveedor_id, pp.costo, pv.nombre FROM proveedor_precios pp JOIN proveedores pv ON pv.id = pp.proveedor_id
+         WHERE pp.producto_id = ? AND pv.activo = 1 ORDER BY pp.fecha DESC LIMIT 1`,
+        [p.id]
+      );
+      const clave = pp ? pp.proveedor_id : 0;
+      if (!grupos.has(clave)) grupos.set(clave, { proveedor_id: clave || null, proveedor: pp ? pp.nombre : '(sin proveedor)', items: [] });
+      grupos.get(clave).items.push({ ...p, costo: pp ? pp.costo : p.costo });
+    }
+    return [...grupos.values()];
   }
 
   _productosVendidos(filtro, params) {
@@ -1129,18 +1935,113 @@ class BaseDatos {
 
   reporteVentasPorDia(desde, hasta) {
     const [a, b] = this._rango(desde, hasta);
-    return this.todos(
-      `SELECT substr(fecha, 1, 10) AS dia,
-              COUNT(*) AS ventas,
-              SUM(total) AS total,
-              SUM(CASE WHEN medio_pago='efectivo' THEN total ELSE 0 END) AS efectivo,
-              SUM(CASE WHEN medio_pago='debito' THEN total ELSE 0 END) AS debito,
-              SUM(CASE WHEN medio_pago='credito' THEN total ELSE 0 END) AS credito,
-              SUM(CASE WHEN medio_pago='transferencia' THEN total ELSE 0 END) AS transferencia
-       FROM ventas WHERE anulada = 0 AND fecha BETWEEN ? AND ?
-       GROUP BY dia ORDER BY dia`,
+    const dias = this.todos(
+      `SELECT substr(fecha, 1, 10) AS dia, COUNT(*) AS ventas, SUM(total) AS total, SUM(descuento) AS descuentos
+       FROM ventas WHERE anulada = 0 AND fecha BETWEEN ? AND ? GROUP BY dia ORDER BY dia`,
       [a, b]
     );
+    const pagos = this.todos(
+      `SELECT substr(v.fecha, 1, 10) AS dia, p.medio, SUM(p.monto) AS total FROM venta_pagos p JOIN ventas v ON v.id = p.venta_id
+       WHERE v.anulada = 0 AND v.fecha BETWEEN ? AND ? GROUP BY dia, p.medio`,
+      [a, b]
+    );
+    const devs = this.todos(
+      'SELECT substr(fecha, 1, 10) AS dia, SUM(total) AS total FROM devoluciones WHERE fecha BETWEEN ? AND ? GROUP BY dia',
+      [a, b]
+    );
+    return dias.map((d) => {
+      const f = { ...d };
+      for (const m of MEDIOS_PAGO) f[m] = 0;
+      for (const p of pagos.filter((x) => x.dia === d.dia)) f[p.medio] = p.total;
+      f.devoluciones = (devs.find((x) => x.dia === d.dia) || {}).total || 0;
+      f.neto = f.total - f.devoluciones;
+      return f;
+    });
+  }
+
+  // Ventas agrupadas por semana o mes: "AAAA-MM" o "AAAA-Sxx".
+  reporteVentasPorPeriodo(desde, hasta, periodo = 'mes') {
+    const [a, b] = this._rango(desde, hasta);
+    const expr = periodo === 'semana' ? "strftime('%Y-S%W', fecha)" : "substr(fecha, 1, 7)";
+    return this.todos(
+      `SELECT ${expr} AS periodo, MIN(substr(fecha,1,10)) AS desde, MAX(substr(fecha,1,10)) AS hasta,
+              COUNT(*) AS ventas, SUM(total) AS total, ROUND(AVG(total)) AS promedio
+       FROM ventas WHERE anulada = 0 AND fecha BETWEEN ? AND ? GROUP BY periodo ORDER BY periodo`,
+      [a, b]
+    );
+  }
+
+  // Ranking: todos los productos activos, incluso los que no se vendieron (los menos vendidos).
+  reporteRanking(desde, hasta) {
+    const [a, b] = this._rango(desde, hasta);
+    return this.todos(
+      `SELECT p.id, p.codigo, p.nombre, p.variante, p.categoria, p.stock, p.unidad,
+              COALESCE(x.cantidad, 0) AS cantidad, COALESCE(x.total, 0) AS total, COALESCE(x.ganancia, 0) AS ganancia
+       FROM productos p LEFT JOIN (
+         SELECT i.producto_id, SUM(i.cantidad) AS cantidad, SUM(i.subtotal) AS total,
+                SUM(i.subtotal - i.cantidad * COALESCE(i.costo, pr.costo, 0)) AS ganancia
+         FROM venta_items i JOIN ventas v ON v.id = i.venta_id LEFT JOIN productos pr ON pr.id = i.producto_id
+         WHERE v.anulada = 0 AND v.fecha BETWEEN ? AND ? GROUP BY i.producto_id
+       ) x ON x.producto_id = p.id
+       WHERE p.activo = 1 ORDER BY cantidad DESC, total DESC, p.nombre`,
+      [a, b]
+    );
+  }
+
+  // Margen por categoría, con el costo guardado en cada venta.
+  reporteMargenCategoria(desde, hasta) {
+    const [a, b] = this._rango(desde, hasta);
+    return this.todos(
+      `SELECT COALESCE(NULLIF(p.categoria, ''), '(sin categoría)') AS categoria,
+              SUM(i.cantidad) AS cantidad, SUM(i.subtotal) AS total,
+              SUM(i.cantidad * COALESCE(i.costo, p.costo, 0)) AS costo,
+              SUM(i.subtotal - i.cantidad * COALESCE(i.costo, p.costo, 0)) AS ganancia
+       FROM venta_items i JOIN ventas v ON v.id = i.venta_id LEFT JOIN productos p ON p.id = i.producto_id
+       WHERE v.anulada = 0 AND v.fecha BETWEEN ? AND ? GROUP BY 1 ORDER BY ganancia DESC`,
+      [a, b]
+    ).map((f) => ({ ...f, margen: f.total ? Math.round((f.ganancia / f.total) * 1000) / 10 : 0 }));
+  }
+
+  // Rotación: cuántas veces se vendió el stock en el período y para cuántos días alcanza.
+  reporteRotacion(desde, hasta) {
+    const dias = Math.max(1, Math.round((new Date(`${hasta}T12:00:00`) - new Date(`${desde}T12:00:00`)) / 86400000) + 1);
+    return this.reporteRanking(desde, hasta).map((p) => {
+      const diario = p.cantidad / dias;
+      return {
+        ...p,
+        rotacion: p.stock > 0 ? Math.round((p.cantidad / p.stock) * 100) / 100 : null,
+        dias_stock: diario > 0 ? Math.round(Math.max(p.stock, 0) / diario) : null,
+      };
+    }).sort((x, y) => (y.rotacion ?? -1) - (x.rotacion ?? -1));
+  }
+
+  reporteVentasPorCajero(desde, hasta) {
+    const [a, b] = this._rango(desde, hasta);
+    return this.todos(
+      `SELECT COALESCE(u.nombre, '(sin usuario)') AS cajero, COUNT(*) AS ventas, SUM(v.total) AS total,
+              ROUND(AVG(v.total)) AS promedio, SUM(v.descuento) AS descuentos,
+              (SELECT COUNT(*) FROM ventas x WHERE x.usuario_id IS v.usuario_id AND x.anulada = 1 AND x.fecha BETWEEN ? AND ?) AS anuladas
+       FROM ventas v LEFT JOIN usuarios u ON u.id = v.usuario_id
+       WHERE v.anulada = 0 AND v.fecha BETWEEN ? AND ? GROUP BY v.usuario_id ORDER BY total DESC`,
+      [a, b, a, b]
+    );
+  }
+
+  reporteMermas(desde, hasta) {
+    const [a, b] = this._rango(desde, hasta);
+    return this.todos(
+      `SELECT m.fecha, p.nombre, p.variante, m.referencia AS motivo, m.nota, -m.cantidad AS cantidad,
+              ROUND(-m.cantidad * p.costo) AS valor, b.nombre AS bodega, u.nombre AS usuario
+       FROM movimientos m JOIN productos p ON p.id = m.producto_id LEFT JOIN bodegas b ON b.id = m.bodega_id
+       LEFT JOIN usuarios u ON u.id = m.usuario_id
+       WHERE m.tipo = 'merma' AND m.fecha BETWEEN ? AND ? ORDER BY m.fecha DESC`,
+      [a, b]
+    );
+  }
+
+  reporteDevoluciones(desde, hasta) {
+    const [a, b] = this._rango(desde, hasta);
+    return this._devoluciones('d.fecha BETWEEN ? AND ?', [a, b]).lista;
   }
 
   reporteVentasPorProducto(desde, hasta) {
@@ -1149,7 +2050,7 @@ class BaseDatos {
       `SELECT i.producto_id, i.codigo, i.nombre,
               SUM(i.cantidad) AS cantidad,
               SUM(i.subtotal) AS total,
-              SUM(i.subtotal) - SUM(i.cantidad * COALESCE(p.costo, 0)) AS ganancia_estimada
+              SUM(i.subtotal - i.cantidad * COALESCE(i.costo, p.costo, 0)) AS ganancia_estimada
        FROM venta_items i
        JOIN ventas v ON v.id = i.venta_id
        LEFT JOIN productos p ON p.id = i.producto_id
@@ -1181,4 +2082,4 @@ class BaseDatos {
   }
 }
 
-module.exports = { BaseDatos, MEDIOS_PAGO, ROLES, NOMBRE_ROL, UNIDADES, MOTIVOS_MERMA, ahora };
+module.exports = { BaseDatos, MEDIOS_PAGO, MEDIOS_DEVOLUCION, TIPOS_PROMO, ROLES, NOMBRE_ROL, UNIDADES, MOTIVOS_MERMA, ahora };

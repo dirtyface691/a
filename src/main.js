@@ -43,48 +43,102 @@ function marcaDeTiempo() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+function borrarAntiguos(carpeta, guardar) {
+  const lista = fs
+    .readdirSync(carpeta)
+    .filter((f) => /^CajaLuz_.*\.db$/.test(f))
+    .sort();
+  for (const viejo of lista.slice(0, Math.max(0, lista.length - guardar))) {
+    fs.unlinkSync(path.join(carpeta, viejo));
+  }
+}
+
 // Copia la base de datos a la carpeta de respaldos y borra los más antiguos.
+// Si hay una carpeta extra (pendrive, OneDrive, Google Drive), también deja una copia ahí.
 function respaldar(motivo, destino) {
   if (!bd) return null;
   bd.guardar();
-  const carpeta = destino || carpetaRespaldos();
+  const cfg = bd.obtenerConfig();
+  const guardar = Math.max(5, Number(cfg.respaldos_a_guardar) || 60);
+  const nombre = `CajaLuz_${marcaDeTiempo()}_${motivo}.db`;
+  if (destino) {
+    fs.mkdirSync(destino, { recursive: true });
+    const archivo = path.join(destino, nombre);
+    fs.copyFileSync(bd.archivo, archivo);
+    return archivo;
+  }
+  // Los respaldos periódicos van aparte para no desplazar a los de apertura y cierre.
+  const carpeta = motivo === 'auto' ? path.join(carpetaRespaldos(), 'Automaticos') : carpetaRespaldos();
   fs.mkdirSync(carpeta, { recursive: true });
-  const archivo = path.join(carpeta, `CajaLuz_${marcaDeTiempo()}_${motivo}.db`);
+  const archivo = path.join(carpeta, nombre);
   fs.copyFileSync(bd.archivo, archivo);
-  if (!destino) {
-    const guardar = Math.max(5, Number(bd.obtenerConfig().respaldos_a_guardar) || 60);
-    const lista = fs
-      .readdirSync(carpeta)
-      .filter((f) => /^CajaLuz_.*\.db$/.test(f))
-      .sort();
-    for (const viejo of lista.slice(0, Math.max(0, lista.length - guardar))) {
-      fs.unlinkSync(path.join(carpeta, viejo));
+  borrarAntiguos(carpeta, motivo === 'auto' ? 48 : guardar);
+  if (cfg.carpeta_respaldo_extra && motivo !== 'auto') {
+    try {
+      fs.mkdirSync(cfg.carpeta_respaldo_extra, { recursive: true });
+      fs.copyFileSync(bd.archivo, path.join(cfg.carpeta_respaldo_extra, nombre));
+      borrarAntiguos(cfg.carpeta_respaldo_extra, guardar);
+    } catch (e) {
+      console.error('No se pudo copiar a la carpeta extra de respaldos:', e.message);
     }
   }
   return archivo;
 }
 
+// Respaldo automático cada cierto tiempo mientras el programa está abierto.
+let ultimoAuto = Date.now();
+setInterval(() => {
+  if (!bd) return;
+  const minutos = Number(bd.obtenerConfig().respaldo_cada_minutos) || 0;
+  if (minutos <= 0 || Date.now() - ultimoAuto < minutos * 60000) return;
+  ultimoAuto = Date.now();
+  try {
+    respaldar('auto');
+  } catch (e) {
+    console.error('Respaldo automático:', e.message);
+  }
+}, 60000);
+
 // Funciones de la base de datos que la pantalla puede usar, según el rol.
-// El cajero vende, abre y cierra la caja y ve lo vendido hoy. El resto es del administrador.
+// Cajero: vende, abre y cierra la caja, ve lo vendido hoy, atiende clientes.
+// Bodeguero: stock, bodegas, tomas de inventario y recepción de compras.
+// Administrador: todo.
+const LECTURA_PRODUCTOS = ['obtenerConfig', 'buscarProductos', 'productoPorCodigo', 'productoPorId', 'categorias'];
 const DEL_CAJERO = new Set([
-  'obtenerConfig',
-  'buscarProductos', 'productoPorCodigo', 'productoPorId', 'categorias', 'productosParaVenta',
-  'cajaAbierta', 'resumenCaja', 'ventasDeCaja', 'obtenerVenta', 'ventasDelDia',
+  ...LECTURA_PRODUCTOS, 'productosParaVenta', 'calcularVenta',
+  'cajaAbierta', 'resumenCaja', 'ventasDeCaja', 'obtenerVenta', 'ventasDelDia', 'buscarVentas', 'obtenerDevolucion',
+  'movimientoCaja', 'consultarVale',
+  'listarClientes', 'fichaCliente', 'guardarCliente', 'registrarAbono',
+]);
+const DEL_BODEGUERO = new Set([
+  ...LECTURA_PRODUCTOS, 'movimientosProducto',
+  'listarBodegas', 'stockPorBodega', 'bodegaVenta', 'entradaMercaderia', 'ajustarStock', 'trasladar', 'registrarMerma',
+  'iniciarToma', 'tomasRecientes', 'obtenerToma', 'registrarConteo', 'cerrarToma', 'cancelarToma',
+  'alertas', 'sugeridoCompra', 'reporteStockBajo',
+  'listarProveedores', 'listarOrdenes', 'obtenerOrden', 'recibirOrden',
 ]);
 const DEL_ADMIN = new Set([
-  ...DEL_CAJERO,
-  'guardarConfig', 'guardarProducto',
-  'entradaMercaderia', 'ajustarStock', 'movimientosProducto',
-  'cajasRecientes',
-  'reporteVentasPorDia', 'reporteVentasPorProducto', 'reporteStockBajo', 'reporteInventario',
-  'listarUsuarios', 'guardarUsuario',
-  'listarBodegas', 'guardarBodega', 'stockPorBodega', 'bodegaVenta', 'trasladar', 'registrarMerma',
-  'iniciarToma', 'tomasRecientes', 'obtenerToma', 'registrarConteo', 'cerrarToma', 'cancelarToma',
-  'alertas', 'sugeridoCompra',
+  ...DEL_CAJERO, ...DEL_BODEGUERO,
+  'guardarConfig', 'guardarProducto', 'cajasRecientes',
+  'reporteVentasPorDia', 'reporteVentasPorProducto', 'reporteInventario', 'reporteVentasPorPeriodo', 'reporteRanking',
+  'reporteMargenCategoria', 'reporteRotacion', 'reporteVentasPorCajero', 'reporteMermas', 'reporteDevoluciones',
+  'cuentasPorCobrar',
+  'listarUsuarios', 'guardarUsuario', 'guardarBodega',
+  'listarPromociones', 'guardarPromocion',
+  'guardarProveedor', 'fichaProveedor', 'crearOrden', 'cerrarOrden', 'sugeridoPorProveedor',
 ]);
+const PERMISOS = { admin: DEL_ADMIN, cajero: DEL_CAJERO, bodeguero: DEL_BODEGUERO };
 
 // Operaciones que quedan registradas con el usuario que las hizo (su primer argumento es un objeto).
-const CON_USUARIO = new Set(['entradaMercaderia', 'ajustarStock', 'trasladar', 'registrarMerma', 'iniciarToma']);
+const CON_USUARIO = new Set([
+  'entradaMercaderia', 'ajustarStock', 'trasladar', 'registrarMerma', 'iniciarToma',
+  'movimientoCaja', 'registrarAbono', 'crearOrden', 'recibirOrden',
+]);
+
+function exigirRol(...roles) {
+  exigirSesion();
+  if (!roles.includes(sesion.rol)) throw new Error('Su usuario no tiene permiso para esto');
+}
 
 function esAdmin() {
   return !!sesion && sesion.rol === 'admin';
@@ -92,11 +146,6 @@ function esAdmin() {
 
 function exigirSesion() {
   if (!sesion) throw new Error('Debe ingresar con su usuario');
-}
-
-function exigirAdmin() {
-  exigirSesion();
-  if (!esAdmin()) throw new Error('Solo el administrador puede hacer esto');
 }
 
 // El cajero no ve los costos de los productos.
@@ -126,19 +175,23 @@ function responder(fn) {
 ipcMain.handle('bd', (_e, metodo, args = []) =>
   responder(() => {
     exigirSesion();
-    const permitidas = esAdmin() ? DEL_ADMIN : DEL_CAJERO;
-    if (!permitidas.has(metodo)) throw new Error('Solo el administrador puede hacer esto');
-    if (!esAdmin()) {
-      // El cajero solo ve el día de hoy y la caja abierta.
+    if (!PERMISOS[sesion.rol] || !PERMISOS[sesion.rol].has(metodo)) throw new Error('Su usuario no tiene permiso para esto');
+    if (CON_USUARIO.has(metodo)) args = [{ ...(args[0] || {}), usuario_id: sesion.id }, ...args.slice(1)];
+    if (metodo === 'cerrarToma') args = [args[0], { usuario_id: sesion.id }];
+    if (esAdmin()) return bd[metodo](...args);
+    if (sesion.rol === 'cajero') {
+      // El cajero solo ve el día de hoy y la caja abierta, y solo crea clientes sin crédito.
       if (metodo === 'ventasDelDia') args = [hoy()];
       if (metodo === 'resumenCaja' || metodo === 'ventasDeCaja') {
         const abierta = bd.cajaAbierta();
         if (!abierta || Number(args[0]) !== abierta.id) throw new Error('Solo el administrador puede ver cajas anteriores');
       }
+      if (metodo === 'guardarCliente') {
+        if (args[0] && args[0].id) throw new Error('Solo el administrador puede modificar clientes');
+        args = [{ ...args[0], limite_credito: 0 }];
+      }
       return sinCosto(bd[metodo](...args));
     }
-    if (CON_USUARIO.has(metodo)) args = [{ ...(args[0] || {}), usuario_id: sesion.id }, ...args.slice(1)];
-    if (metodo === 'cerrarToma') args = [args[0], { usuario_id: sesion.id }];
     return bd[metodo](...args);
   })
 );
@@ -207,40 +260,60 @@ ipcMain.handle('salir', () => {
 // ---------- caja y ventas: quedan registradas con el usuario ----------
 ipcMain.handle('abrirCaja', (_e, monto) =>
   responder(() => {
-    exigirSesion();
+    exigirRol('admin', 'cajero');
     return bd.abrirCaja(monto, sesion.id);
   })
 );
 
-ipcMain.handle('vender', (_e, datos) =>
+// Si un cajero da más descuento que el permitido, o hace una devolución o anulación,
+// un administrador debe escribir su PIN en ese momento.
+function autorizacion(pinAdmin, obligatoria) {
+  if (esAdmin()) return sesion;
+  if (!obligatoria && !pinAdmin) return null;
+  const a = conPin(() => bd.administradorConPin(pinAdmin));
+  if (!a) throw new Error('PIN de administrador incorrecto');
+  return a;
+}
+
+ipcMain.handle('vender', (_e, datos, pinAdmin) =>
   responder(() => {
-    exigirSesion();
+    exigirRol('admin', 'cajero');
     const items = (datos.items || []).map((it) => {
       // Solo el administrador puede vender a un precio distinto al de la lista.
       const { precio, ...resto } = it;
       return esAdmin() && precio !== undefined ? { ...resto, precio } : resto;
     });
-    const v = bd.registrarVenta({ ...datos, items, usuario_id: sesion.id });
+    const autoriza = autorizacion(pinAdmin, false);
+    const tope = Number(bd.obtenerConfig().descuento_max_cajero);
+    const v = bd.registrarVenta({
+      ...datos,
+      items,
+      usuario_id: sesion.id,
+      max_descuento_pct: autoriza ? null : Number.isFinite(tope) ? tope : 0,
+      autoriza_id: autoriza && !esAdmin() ? autoriza.id : null,
+    });
     return esAdmin() ? v : sinCosto(v);
   })
 );
 
-// El cajero puede anular si un administrador escribe su PIN en ese momento.
 ipcMain.handle('anularVenta', (_e, id, motivo, pinAdmin) =>
   responder(() => {
-    exigirSesion();
-    let autoriza = esAdmin() ? sesion : null;
-    if (!autoriza) {
-      autoriza = conPin(() => bd.administradorConPin(pinAdmin));
-      if (!autoriza) throw new Error('PIN de administrador incorrecto');
-    }
-    return bd.anularVenta(id, motivo, autoriza.id);
+    exigirRol('admin', 'cajero');
+    return bd.anularVenta(id, motivo, autorizacion(pinAdmin, true).id);
+  })
+);
+
+ipcMain.handle('devolver', (_e, datos, pinAdmin) =>
+  responder(() => {
+    exigirRol('admin', 'cajero');
+    const autoriza = autorizacion(pinAdmin, true);
+    return bd.devolver({ ...datos, usuario_id: sesion.id, autoriza_id: autoriza.id });
   })
 );
 
 ipcMain.handle('cerrarCaja', (_e, datos) =>
   responder(() => {
-    exigirSesion();
+    exigirRol('admin', 'cajero');
     const resumen = bd.cerrarCaja({ ...datos, usuario_id: sesion.id });
     let respaldo = null;
     try {
@@ -260,6 +333,16 @@ ipcMain.handle('respaldarAhora', async () => {
   });
   if (r.canceled || !r.filePaths[0]) return { ok: false, error: 'cancelado' };
   return responder(() => respaldar('manual', r.filePaths[0]));
+});
+
+ipcMain.handle('elegirCarpeta', async () => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
+  const r = await dialog.showOpenDialog(ventana, {
+    title: 'Elija la carpeta extra para los respaldos',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths[0]) return { ok: false, error: 'cancelado' };
+  return { ok: true, valor: r.filePaths[0] };
 });
 
 ipcMain.handle('abrirCarpetaDatos', () => (esAdmin() ? shell.openPath(carpetaDatos()) : ''));

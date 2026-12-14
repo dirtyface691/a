@@ -373,3 +373,174 @@ test('toma de inventario: ajusta solo lo contado y guarda las diferencias', asyn
   assert.strictEqual(cerrada.items.find((i) => i.producto_id === a.id).ajuste, -2);
   assert.throws(() => bd.registrarConteo(t.id, a.id, 1), /no está abierta/);
 });
+
+// ---------- caja, descuentos, promociones y devoluciones (fase 3) ----------
+
+async function conCaja() {
+  const { bd, archivo } = await nueva();
+  const pan = bd.guardarProducto({ codigo: '1', nombre: 'Pan', categoria: 'Panadería', precio: 1000, costo: 600, stock: 100 });
+  const bebida = bd.guardarProducto({ codigo: '2', nombre: 'Bebida', categoria: 'Bebidas', precio: 1500, costo: 900, stock: 100 });
+  bd.abrirCaja(10000);
+  return { bd, archivo, pan, bebida };
+}
+
+test('pago mixto con vuelto y totales por medio', async () => {
+  const { bd, pan } = await conCaja();
+  const v = bd.registrarVenta({
+    items: [{ producto_id: pan.id, cantidad: 5 }],
+    pagos: [{ medio: 'debito', monto: 3000 }, { medio: 'efectivo', monto: 5000 }],
+  });
+  assert.strictEqual(v.total, 5000);
+  assert.strictEqual(v.medio_pago, 'mixto');
+  assert.strictEqual(v.vuelto, 3000);
+  assert.deepStrictEqual(v.pagos.map((p) => [p.medio, p.monto]), [['debito', 3000], ['efectivo', 2000]]);
+  assert.throws(() => bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 1 }], pagos: [{ medio: 'debito', monto: 2000 }] }), /superan el total/);
+  assert.throws(() => bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 1 }], pagos: [{ medio: 'debito', monto: 500 }] }), /Faltan 500/);
+  const r = bd.resumenCaja(bd.cajaAbierta().id);
+  assert.strictEqual(r.porMedio.debito.total, 3000);
+  assert.strictEqual(r.porMedio.efectivo.total, 2000);
+  assert.strictEqual(r.efectivoEsperado, 12000);
+});
+
+test('ingresos y egresos de caja cambian el efectivo esperado', async () => {
+  const { bd } = await conCaja();
+  bd.movimientoCaja({ tipo: 'egreso', monto: 3000, motivo: 'Pago gas' });
+  bd.movimientoCaja({ tipo: 'ingreso', monto: 500, motivo: 'Sencillo' });
+  assert.throws(() => bd.movimientoCaja({ tipo: 'egreso', monto: 100, motivo: '' }), /motivo/);
+  const r = bd.resumenCaja(bd.cajaAbierta().id);
+  assert.strictEqual(r.efectivoEsperado, 7500);
+  assert.strictEqual(r.movimientos.length, 2);
+});
+
+test('descuentos manuales con tope del cajero y promociones automáticas', async () => {
+  const { bd, pan, bebida } = await conCaja();
+  bd.guardarPromocion({ nombre: '3x2 bebidas', tipo: 'nxm', categoria: 'Bebidas', lleva: 3, paga: 2 });
+  bd.guardarPromocion({ nombre: 'Pan mayorista', tipo: 'mayorista', producto_id: pan.id, desde_cantidad: 10, precio_especial: 800 });
+  bd.guardarPromocion({ nombre: 'Vencida', tipo: 'porcentaje', producto_id: pan.id, porcentaje: 50, fin: '2020-01-01' });
+  let c = bd.calcularVenta({ items: [{ producto_id: bebida.id, cantidad: 7 }, { producto_id: pan.id, cantidad: 10 }] });
+  assert.strictEqual(c.lineas[0].descuento, 3000, '7 bebidas: 2 gratis');
+  assert.strictEqual(c.lineas[0].promocion, '3x2 bebidas');
+  assert.strictEqual(c.lineas[1].subtotal, 8000, '10 panes a $800');
+  assert.strictEqual(c.total, 7500 + 8000);
+  assert.strictEqual(c.descuentoManualPct, 0);
+
+  // 20 % manual en el pan (mayor que la promo de $2.000) + $500 de descuento a la venta.
+  c = bd.calcularVenta({ items: [{ producto_id: pan.id, cantidad: 10, descuento_pct: 30 }], descuento: { tipo: 'monto', valor: 500 } });
+  assert.strictEqual(c.lineas[0].descuento, 3000);
+  assert.strictEqual(c.lineas[0].promocion, '');
+  assert.strictEqual(c.total, 6500);
+  assert.throws(
+    () => bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 10, descuento_pct: 30 }], medio_pago: 'debito', max_descuento_pct: 10 }),
+    /supera el máximo/
+  );
+  const v = bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 10, descuento_pct: 30 }], descuento: { tipo: 'monto', valor: 500 }, medio_pago: 'debito' });
+  assert.strictEqual(v.total, 6500);
+  assert.strictEqual(v.descuento, 500);
+  assert.strictEqual(v.items[0].costo, 600, 'guarda el costo del momento');
+});
+
+test('devolución parcial con vale de cambio que se usa en otra compra', async () => {
+  const { bd, pan, bebida } = await conCaja();
+  const v = bd.registrarVenta({
+    items: [{ producto_id: pan.id, cantidad: 4 }, { producto_id: bebida.id, cantidad: 2 }],
+    descuento: { tipo: 'monto', valor: 700 },
+    medio_pago: 'efectivo',
+  });
+  assert.strictEqual(v.total, 6300);
+  const bebidaItem = v.items.find((i) => i.producto_id === bebida.id);
+  assert.throws(() => bd.devolver({ venta_id: v.id, items: [{ venta_item_id: bebidaItem.id, cantidad: 3 }], medio: 'efectivo', motivo: 'x' }), /como máximo 2/);
+  const d = bd.devolver({ venta_id: v.id, items: [{ venta_item_id: bebidaItem.id, cantidad: 2 }], medio: 'vale', motivo: 'No le gustó' });
+  // 3.000 de bebidas menos su parte del descuento (3.000/7.000 * 700 = 300).
+  assert.strictEqual(d.total, 2700);
+  assert.ok(/^VC\d{6}$/.test(d.vale_codigo));
+  assert.strictEqual(bd.productoPorId(bebida.id).stock, 100, 'las bebidas vuelven al stock');
+  assert.throws(() => bd.anularVenta(v.id, 'x'), /devoluciones/);
+
+  const v2 = bd.registrarVenta({
+    items: [{ producto_id: pan.id, cantidad: 3 }],
+    pagos: [{ medio: 'vale', monto: 2700, referencia: d.vale_codigo.toLowerCase() }, { medio: 'efectivo', monto: 300 }],
+  });
+  assert.strictEqual(v2.total, 3000);
+  assert.strictEqual(bd.consultarVale(d.vale_codigo).saldo, 0);
+  assert.throws(() => bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 1 }], pagos: [{ medio: 'vale', monto: 1000, referencia: d.vale_codigo }] }), /saldo 0/);
+  bd.anularVenta(v2.id, 'prueba');
+  assert.strictEqual(bd.consultarVale(d.vale_codigo).saldo, 2700, 'anular devuelve el saldo al vale');
+
+  const panItem = v.items.find((i) => i.producto_id === pan.id);
+  bd.devolver({ venta_id: v.id, items: [{ venta_item_id: panItem.id, cantidad: 1, reingresa: false }], medio: 'efectivo', motivo: 'Venía malo' });
+  assert.strictEqual(bd.productoPorId(pan.id).stock, 96, 'el dañado no vuelve al stock');
+  const r = bd.resumenCaja(bd.cajaAbierta().id);
+  assert.strictEqual(r.devoluciones.porMedio.efectivo, 900);
+  assert.strictEqual(r.efectivoEsperado, 10000 + 6300 - 900);
+});
+
+// ---------- clientes, proveedores y órdenes de compra (fase 4) ----------
+
+test('cliente con fiado, límite de crédito y abonos', async () => {
+  const { bd, pan } = await conCaja();
+  const c = bd.guardarCliente({ nombre: 'Doña Rosa', rut: '11.111.111-1', limite_credito: 10000 });
+  assert.throws(() => bd.guardarCliente({ nombre: 'Otra', rut: '11.111.111-1' }), /Ya existe/);
+  assert.throws(() => bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 1 }], medio_pago: 'cuenta' }), /elija el cliente/);
+  bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 8 }], medio_pago: 'cuenta', cliente_id: c.id });
+  assert.strictEqual(bd.saldoCliente(c.id), 8000);
+  assert.throws(() => bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 3 }], medio_pago: 'cuenta', cliente_id: c.id }), /límite de crédito/);
+  assert.throws(() => bd.registrarAbono({ cliente_id: c.id, monto: 9000 }), /no puede ser mayor/);
+  bd.registrarAbono({ cliente_id: c.id, monto: 5000, medio: 'efectivo' });
+  assert.strictEqual(bd.saldoCliente(c.id), 3000);
+  const ficha = bd.fichaCliente(c.id);
+  assert.strictEqual(ficha.totalComprado, 8000);
+  assert.strictEqual(ficha.abonos.length, 1);
+  assert.strictEqual(bd.cuentasPorCobrar()[0].saldo, 3000);
+  assert.strictEqual(bd.resumenCaja(bd.cajaAbierta().id).efectivoEsperado, 15000, 'el abono en efectivo entra a la caja');
+});
+
+test('orden de compra, recepción parcial y precios del proveedor', async () => {
+  const { bd } = await nueva();
+  const bodega = bd.guardarBodega({ nombre: 'Bodega' });
+  const leche = bd.guardarProducto({ nombre: 'Leche', precio: 1100, costo: 700, stock: 2, stock_minimo: 10, stock_maximo: 30 });
+  const pv = bd.guardarProveedor({ nombre: 'Distribuidora Sur', rut: '76.000.000-1' });
+  const o = bd.crearOrden({ proveedor_id: pv.id, bodega_id: bodega.id, items: [{ producto_id: leche.id, cantidad: 24, costo: 720 }] });
+  assert.strictEqual(o.estado, 'pendiente');
+  assert.strictEqual(o.total, 17280);
+  let r = bd.recibirOrden({ oc_id: o.id, referencia: 'F-555', items: [{ producto_id: leche.id, cantidad: 12, costo: 730, vence: '2027-01-15' }] });
+  assert.strictEqual(r.estado, 'parcial');
+  assert.strictEqual(bd.stockEnBodega(leche.id, bodega.id), 12);
+  const p = bd.productoPorId(leche.id);
+  assert.strictEqual(p.costo, 730);
+  assert.strictEqual(p.vence, '2027-01-15');
+  r = bd.recibirOrden({ oc_id: o.id, items: [{ producto_id: leche.id, cantidad: 12 }] });
+  assert.strictEqual(r.estado, 'recibida');
+  const ficha = bd.fichaProveedor(pv.id);
+  assert.strictEqual(ficha.precios[0].costo, 730);
+  assert.strictEqual(ficha.totalComprado, 24 * 730);
+  assert.throws(() => bd.recibirOrden({ oc_id: o.id, items: [{ producto_id: leche.id, cantidad: 1 }] }), /no está pendiente/);
+
+  // El sugerido se agrupa por el último proveedor de cada producto.
+  bd.ajustarStock({ producto_id: leche.id, stock_contado: 0, bodega_id: bodega.id });
+  const grupos = bd.sugeridoPorProveedor();
+  assert.strictEqual(grupos[0].proveedor, 'Distribuidora Sur');
+  assert.strictEqual(grupos[0].items[0].costo, 730);
+});
+
+// ---------- reportes (fase 5) ----------
+
+test('reportes: ranking con no vendidos, margen, rotación y cajeros', async () => {
+  const { bd, pan, bebida } = await conCaja();
+  bd.guardarProducto({ nombre: 'Sin ventas', precio: 100, stock: 5 });
+  bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 10 }], medio_pago: 'efectivo' });
+  bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 2 }], pagos: [{ medio: 'efectivo', monto: 1000 }, { medio: 'debito', monto: 2000 }] });
+  const { ahora } = require('../src/db');
+  const hoy = ahora().slice(0, 10);
+  const ranking = bd.reporteRanking(hoy, hoy);
+  assert.deepStrictEqual(ranking.map((r) => r.nombre), ['Pan', 'Bebida', 'Sin ventas']);
+  assert.strictEqual(ranking[0].ganancia, 4000);
+  const margen = bd.reporteMargenCategoria(hoy, hoy);
+  assert.strictEqual(margen.find((m) => m.categoria === 'Panadería').margen, 40);
+  const rot = bd.reporteRotacion(hoy, hoy);
+  assert.strictEqual(rot.find((r) => r.nombre === 'Pan').dias_stock, 9);
+  const dia = bd.reporteVentasPorDia(hoy, hoy)[0];
+  assert.strictEqual(dia.efectivo, 11000);
+  assert.strictEqual(dia.debito, 2000);
+  assert.strictEqual(bd.reporteVentasPorCajero(hoy, hoy)[0].ventas, 2);
+  assert.strictEqual(bd.reporteVentasPorPeriodo(hoy, hoy, 'mes')[0].total, 13000);
+});
