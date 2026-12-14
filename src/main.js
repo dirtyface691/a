@@ -4,7 +4,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, safeStorage } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { BaseDatos, tomarBloqueo, ahora } = require('./db');
+const { BaseDatos, tomarBloqueo, ahora, descomprimirRespaldo } = require('./db');
 
 // Fechas, números y menús en español de Chile.
 app.commandLine.appendSwitch('lang', 'es-CL');
@@ -60,10 +60,13 @@ function marcaDeTiempo() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+// Respaldos: CajaLuz_<fecha>_<motivo>.db.gz (comprimidos, desde 2.3) o .db (versiones anteriores).
+const ES_RESPALDO = /^CajaLuz_.*\.db(\.gz)?$/;
+
 function borrarAntiguos(carpeta, guardar) {
   const lista = fs
     .readdirSync(carpeta)
-    .filter((f) => /^CajaLuz_.*\.db$/.test(f))
+    .filter((f) => ES_RESPALDO.test(f))
     .sort();
   for (const viejo of lista.slice(0, Math.max(0, lista.length - guardar))) {
     fs.unlinkSync(path.join(carpeta, viejo));
@@ -92,7 +95,7 @@ function respaldosDisponibles() {
   for (const c of carpetas) {
     try {
       for (const f of fs.readdirSync(c)) {
-        if (/^CajaLuz_.*\.db$/.test(f)) lista.push(path.join(c, f));
+        if (ES_RESPALDO.test(f)) lista.push(path.join(c, f));
       }
     } catch {
       /* la carpeta no existe */
@@ -108,23 +111,21 @@ function respaldar(motivo, destino) {
   bd.guardar();
   const cfg = bd.obtenerConfig();
   const guardar = Math.max(5, Number(cfg.respaldos_a_guardar) || 60);
-  const nombre = `CajaLuz_${marcaDeTiempo()}_${motivo}.db`;
+  const nombre = `CajaLuz_${marcaDeTiempo()}_${motivo}.db.gz`;
   if (destino) {
     fs.mkdirSync(destino, { recursive: true });
-    const archivo = path.join(destino, nombre);
-    copiarVerificando(bd.archivo, archivo);
-    return archivo;
+    return bd.copiaComprimida(path.join(destino, nombre));
   }
   // Los respaldos periódicos van aparte para no desplazar a los de apertura y cierre.
   const carpeta = motivo === 'auto' ? path.join(carpetaRespaldos(), 'Automaticos') : carpetaRespaldos();
   fs.mkdirSync(carpeta, { recursive: true });
   const archivo = path.join(carpeta, nombre);
-  copiarVerificando(bd.archivo, archivo);
+  bd.copiaComprimida(archivo);
   borrarAntiguos(carpeta, motivo === 'auto' ? 48 : guardar);
   if (cfg.carpeta_respaldo_extra && motivo !== 'auto') {
     try {
       fs.mkdirSync(cfg.carpeta_respaldo_extra, { recursive: true });
-      copiarVerificando(bd.archivo, path.join(cfg.carpeta_respaldo_extra, nombre));
+      copiarVerificando(archivo, path.join(cfg.carpeta_respaldo_extra, nombre));
       borrarAntiguos(cfg.carpeta_respaldo_extra, guardar);
       bd.guardarEstado('respaldo_extra', { fecha: ahora(), carpeta: cfg.carpeta_respaldo_extra, error: '' });
     } catch (e) {
@@ -642,7 +643,7 @@ ipcMain.handle('restaurarRespaldo', async () => {
   const r = await dialog.showOpenDialog(ventana, {
     title: 'Elija el respaldo que quiere recuperar',
     defaultPath: carpetaRespaldos(),
-    filters: [{ name: 'Respaldos de CajaLuz', extensions: ['db'] }],
+    filters: [{ name: 'Respaldos de CajaLuz', extensions: ['gz', 'db'] }],
     properties: ['openFile'],
   });
   if (r.canceled || !r.filePaths[0]) return { ok: false, error: 'cancelado' };
@@ -685,7 +686,8 @@ ipcMain.handle('restaurarRespaldo', async () => {
   bd = null;
   let resultado = { ok: true, valor: copia };
   try {
-    fs.copyFileSync(elegido, archivo + '.restaurar');
+    descomprimirRespaldo(elegido, archivo + '.restaurar');
+    fs.rmSync(archivo + '-journal', { force: true });
     fs.renameSync(archivo + '.restaurar', archivo);
   } catch (e) {
     resultado = { ok: false, error: `No se pudo restaurar: ${e.message}. Siguen los datos de antes.` };
@@ -694,7 +696,7 @@ ipcMain.handle('restaurarRespaldo', async () => {
     bd = await BaseDatos.abrir(archivo);
   } catch (e) {
     // El respaldo no abrió: se vuelve a la copia de los datos que había.
-    fs.copyFileSync(copia, archivo);
+    descomprimirRespaldo(copia, archivo);
     bd = await BaseDatos.abrir(archivo);
     resultado = { ok: false, error: `El respaldo no se pudo abrir (${e.message}). Siguen los datos de antes.` };
   }
@@ -910,7 +912,8 @@ async function recuperarDatosDanados(archivo, error) {
   if (c !== 1) return null;
   const marca = new Date().toISOString().replace(/[:.]/g, '-');
   fs.renameSync(archivo, `${archivo}.danado-${marca}`);
-  fs.copyFileSync(elegido, archivo);
+  if (fs.existsSync(archivo + '-journal')) fs.renameSync(archivo + '-journal', `${archivo}.danado-${marca}-journal`);
+  descomprimirRespaldo(elegido, archivo);
   const nueva = await BaseDatos.abrir(archivo);
   nueva.registrarAuditoria('Datos recuperados', `El archivo estaba dañado (${error.message}). Se recuperó ${path.basename(elegido)}`);
   return nueva;

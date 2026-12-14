@@ -1,11 +1,11 @@
 'use strict';
-// Núcleo de CajaLuz: base de datos SQLite (sql.js) y reglas del negocio.
+// Núcleo de CajaLuz: base de datos SQLite (node:sqlite, incluido en Electron) y reglas del negocio.
 // No depende de Electron, así se puede probar con `npm test`.
 
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const initSqlJs = require('sql.js');
+const zlib = require('zlib');
 
 const ESQUEMA = `
 CREATE TABLE IF NOT EXISTS config (
@@ -467,27 +467,48 @@ function reemplazar(origen, destino) {
   throw ultimo;
 }
 
-let _SQL = null;
-async function motorSQL() {
-  if (!_SQL) {
-    _SQL = await initSqlJs({ locateFile: (f) => path.join(path.dirname(require.resolve('sql.js')), f) });
-  }
-  return _SQL;
+// SQLite que viene incluido en Electron (node:sqlite). Escribe en el disco solo lo que cambia
+// en cada operación, en vez de reescribir el archivo completo como hacía sql.js.
+function motorSQL() {
+  // eslint-disable-next-line global-require
+  return require('node:sqlite').DatabaseSync;
+}
+
+// node:sqlite no acepta undefined ni true/false como parámetros (sql.js sí): se convierten.
+function parametro(v) {
+  if (v === undefined) return null;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  return v;
 }
 
 // Abre un archivo SQLite y revisa que no esté dañado. Lanza DatosDanados si no sirve.
-function abrirArchivo(SQL, archivo) {
+function abrirArchivo(archivo, { soloLectura = false } = {}) {
+  const DatabaseSync = motorSQL();
   let db;
   try {
-    db = new SQL.Database(fs.readFileSync(archivo));
-    const r = db.exec('PRAGMA quick_check');
-    const estado = r.length ? r[0].values.map((v) => v[0]).join('; ') : 'sin respuesta';
+    db = new DatabaseSync(archivo, soloLectura ? { readOnly: true } : {});
+    const filas = db.prepare('PRAGMA quick_check').all();
+    const estado = filas.length ? filas.map((f) => Object.values(f)[0]).join('; ') : 'sin respuesta';
     if (estado !== 'ok') throw new Error(estado);
     return db;
   } catch (e) {
-    if (db) db.close();
+    try {
+      if (db) db.close();
+    } catch {
+      /* ya estaba cerrada */
+    }
     throw new DatosDanados(`El archivo de datos ${path.basename(archivo)} está dañado (${e.message})`);
   }
+}
+
+// Los respaldos se guardan comprimidos (.db.gz): ocupan cerca de un tercio.
+const esComprimido = (archivo) => /\.gz$/i.test(archivo);
+
+// Deja en "destino" una copia normal (.db) de un respaldo, comprimido o no.
+function descomprimirRespaldo(origen, destino) {
+  const datos = fs.readFileSync(origen);
+  fs.writeFileSync(destino, esComprimido(origen) ? zlib.gunzipSync(datos) : datos);
+  return destino;
 }
 
 // ---------- bloqueo: un solo computador a la vez con el mismo archivo ----------
@@ -551,42 +572,53 @@ function tomarBloqueo(archivo, { equipo = require('os').hostname(), pid = proces
 
 class BaseDatos {
   static async abrir(archivo) {
-    const SQL = await motorSQL();
     const tmp = archivo + '.tmp';
-    // Si el programa se cortó justo al guardar por primera vez, puede quedar solo el temporal.
+    // Si una versión anterior (sql.js) se cortó justo al guardar por primera vez, puede quedar solo el temporal.
     if (!fs.existsSync(archivo) && fs.existsSync(tmp)) {
       try {
-        abrirArchivo(SQL, tmp).close();
+        abrirArchivo(tmp, { soloLectura: true }).close();
         reemplazar(tmp, archivo);
       } catch {
         /* el temporal está incompleto: se ignora */
       }
     }
-    const existe = fs.existsSync(archivo);
-    const db = existe ? abrirArchivo(SQL, archivo) : new SQL.Database();
+    fs.mkdirSync(path.dirname(archivo), { recursive: true });
+    const existe = fs.existsSync(archivo) && fs.statSync(archivo).size > 0;
+    const db = existe ? abrirArchivo(archivo) : new (motorSQL())(archivo);
     const bd = new BaseDatos(db, archivo);
     try {
+      // Diario clásico (no WAL): el archivo .db queda siempre completo, así se puede copiar como respaldo
+      // y funciona en carpetas de OneDrive o de red. FULL: cada venta queda en el disco antes de confirmarse.
+      db.exec('PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
       bd._iniciar();
     } catch (e) {
-      db.close();
+      try {
+        db.close();
+      } catch {
+        /* ya estaba cerrada */
+      }
       throw new DatosDanados(`No se pudo preparar el archivo de datos (${e.message})`);
     }
-    if (!existe) bd.guardar();
     return bd;
   }
 
   // Revisa que un archivo sea un respaldo de CajaLuz antes de restaurarlo, sin modificarlo.
+  // Acepta respaldos normales (.db) y comprimidos (.db.gz).
   static async revisarRespaldo(archivo) {
-    const SQL = await motorSQL();
     let db;
+    let temporal = null;
     try {
-      db = abrirArchivo(SQL, archivo);
-      const tablas = db.exec("SELECT name FROM sqlite_master WHERE type = 'table'");
-      const nombres = new Set(tablas.length ? tablas[0].values.map((v) => v[0]) : []);
+      let ruta = archivo;
+      if (esComprimido(archivo)) {
+        temporal = path.join(require('os').tmpdir(), `cajaluz-revisar-${process.pid}-${Date.now()}.db`);
+        ruta = descomprimirRespaldo(archivo, temporal);
+      }
+      db = abrirArchivo(ruta, { soloLectura: true });
+      const nombres = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((f) => f.name));
       if (!['productos', 'ventas', 'config'].every((t) => nombres.has(t))) throw new Error('falta información');
       const uno = (sql) => {
-        const r = db.exec(sql);
-        return r.length ? r[0].values[0][0] : null;
+        const f = db.prepare(sql).get();
+        return f ? Object.values(f)[0] : null;
       };
       return {
         productos: uno('SELECT COUNT(*) FROM productos'),
@@ -597,7 +629,29 @@ class BaseDatos {
       throw new Error('El archivo elegido no es un respaldo de CajaLuz o está dañado');
     } finally {
       if (db) db.close();
+      if (temporal) fs.rmSync(temporal, { force: true });
     }
+  }
+
+  // Copia completa y comprimida de los datos, para los respaldos. Verifica que se pueda leer de vuelta.
+  copiaComprimida(destino) {
+    const datos = fs.readFileSync(this.archivo);
+    const comprimido = zlib.gzipSync(datos, { level: 1 });
+    const tmp = destino + '.tmp';
+    const fd = fs.openSync(tmp, 'w');
+    try {
+      fs.writeSync(fd, comprimido);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    // Un pendrive lleno o desconectado deja copias cortadas: se revisa antes de darla por buena.
+    if (zlib.gunzipSync(fs.readFileSync(tmp)).length !== datos.length) {
+      fs.rmSync(tmp, { force: true });
+      throw new Error(`La copia en ${destino} quedó incompleta`);
+    }
+    reemplazar(tmp, destino);
+    return destino;
   }
 
   constructor(db, archivo) {
@@ -605,91 +659,62 @@ class BaseDatos {
     this.archivo = archivo;
     // Usuario que está usando el programa: queda en la auditoría de lo que hace.
     this.usuarioActual = null;
-    // Si no se pudo escribir en disco, los datos siguen en memoria y se reintenta.
+    // Se mantienen por compatibilidad: con SQLite cada operación se escribe al confirmarse,
+    // y si el disco falla la operación completa se deshace y se informa (no queda nada a medias).
     this.pendienteGuardar = false;
     this.errorGuardado = '';
     this._enTransaccion = false;
   }
 
   _iniciar() {
-    this.db.run('PRAGMA foreign_keys = ON;');
+    this.ejecutar('PRAGMA foreign_keys = ON');
     this.db.exec(ESQUEMA);
     for (const [tabla, columna, tipo] of COLUMNAS_NUEVAS) {
       const existe = this.todos(`PRAGMA table_info(${tabla})`).some((c) => c.name === columna);
-      if (!existe) this.db.run(`ALTER TABLE ${tabla} ADD COLUMN ${columna} ${tipo}`);
+      if (!existe) this.ejecutar(`ALTER TABLE ${tabla} ADD COLUMN ${columna} ${tipo}`);
     }
     // Ventas anteriores a los pagos mixtos: un pago por el total con su medio.
-    this.db.run(
+    this.ejecutar(
       `INSERT INTO venta_pagos (venta_id, medio, monto)
        SELECT id, medio_pago, total FROM ventas WHERE id NOT IN (SELECT venta_id FROM venta_pagos)`
     );
     // Bodega inicial "Tienda": recibe el stock que había antes de usar bodegas.
-    if (!this.uno('SELECT id FROM bodegas LIMIT 1')) this.db.run("INSERT INTO bodegas (nombre) VALUES ('Tienda')");
+    if (!this.uno('SELECT id FROM bodegas LIMIT 1')) this.ejecutar("INSERT INTO bodegas (nombre) VALUES ('Tienda')");
     const principal = this.uno('SELECT MIN(id) AS id FROM bodegas').id;
-    this.db.run(
+    this.ejecutar(
       `INSERT INTO stock_bodega (producto_id, bodega_id, cantidad)
        SELECT id, ?, stock FROM productos
        WHERE stock <> 0 AND id NOT IN (SELECT producto_id FROM stock_bodega)`,
       [principal]
     );
     for (const [clave, valor] of Object.entries(CONFIG_INICIAL)) {
-      this.db.run('INSERT OR IGNORE INTO config (clave, valor) VALUES (?, ?)', [clave, valor]);
+      this.ejecutar('INSERT OR IGNORE INTO config (clave, valor) VALUES (?, ?)', [clave, valor]);
     }
   }
 
-  // Guarda en disco de forma segura: escribe un temporal, lo fuerza al disco y luego reemplaza el archivo.
-  // Así un corte de luz deja el archivo anterior o el nuevo, nunca uno a medias.
+  // Con SQLite los cambios ya están en el disco al confirmarse. Queda para cerrar el programa
+  // o antes de un respaldo: revisa que no haya una operación a medias.
   guardar() {
-    fs.mkdirSync(path.dirname(this.archivo), { recursive: true });
-    const tmp = this.archivo + '.tmp';
-    const datos = Buffer.from(this.db.export());
-    // sql.js reabre la base al exportar y se pierden los PRAGMA: se vuelve a activar el control de relaciones.
-    this.db.run('PRAGMA foreign_keys = ON;');
-    const fd = fs.openSync(tmp, 'w');
-    try {
-      fs.writeSync(fd, datos);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    reemplazar(tmp, this.archivo);
-    this.pendienteGuardar = false;
-    this.errorGuardado = '';
+    if (this.db.isTransaction) throw new Error('Hay una operación en curso');
   }
 
-  // Después de un cambio confirmado: si el disco falla, NO se informa la operación como fallida
-  // (la venta sí quedó hecha y repetirla la duplicaría); se avisa y se reintenta más tarde.
-  _guardarTrasCambio() {
-    try {
-      this.guardar();
-    } catch (e) {
-      this.pendienteGuardar = true;
-      this.errorGuardado = e.message;
-    }
-  }
+  _guardarTrasCambio() {}
 
-  // Reintenta guardar si quedó pendiente. Devuelve el estado para mostrarlo en pantalla.
   estadoGuardado() {
-    if (this.pendienteGuardar) this._guardarTrasCambio();
-    return { pendiente: this.pendienteGuardar, error: this.errorGuardado };
+    return { pendiente: false, error: '' };
   }
 
   cerrar() {
-    this.guardar();
-    this.db.close();
+    if (this.db.isOpen) this.db.close();
   }
 
   // ---------- utilidades SQL ----------
   todos(sql, params = []) {
-    const st = this.db.prepare(sql);
-    try {
-      st.bind(params);
-      const filas = [];
-      while (st.step()) filas.push(st.getAsObject());
-      return filas;
-    } finally {
-      st.free();
-    }
+    // Objetos normales (node:sqlite los entrega sin prototipo).
+    return this.db
+      .prepare(sql)
+      .all(...params.map(parametro))
+      .map((f) => ({ ...f }));
   }
 
   uno(sql, params = []) {
@@ -697,7 +722,7 @@ class BaseDatos {
   }
 
   ejecutar(sql, params = []) {
-    this.db.run(sql, params);
+    return this.db.prepare(sql).run(...params.map(parametro));
   }
 
   ultimoId() {
@@ -709,14 +734,14 @@ class BaseDatos {
   transaccion(fn) {
     if (this._enTransaccion) return fn();
     this._enTransaccion = true;
-    this.db.run('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     let r;
     try {
       r = fn();
-      this.db.run('COMMIT');
+      this.db.exec('COMMIT');
     } catch (e) {
       try {
-        this.db.run('ROLLBACK');
+        if (this.db.isTransaction) this.db.exec('ROLLBACK');
       } catch {
         /* SQLite ya la deshizo */
       }
@@ -724,7 +749,6 @@ class BaseDatos {
     } finally {
       this._enTransaccion = false;
     }
-    this._guardarTrasCambio();
     return r;
   }
 
@@ -2661,4 +2685,4 @@ class BaseDatos {
   }
 }
 
-module.exports = { BaseDatos, DatosDanados, tomarBloqueo, MEDIOS_PAGO, MEDIOS_DEVOLUCION, TIPOS_PROMO, ROLES, NOMBRE_ROL, UNIDADES, MOTIVOS_MERMA, ahora };
+module.exports = { BaseDatos, DatosDanados, tomarBloqueo, descomprimirRespaldo, MEDIOS_PAGO, MEDIOS_DEVOLUCION, TIPOS_PROMO, ROLES, NOMBRE_ROL, UNIDADES, MOTIVOS_MERMA, ahora };

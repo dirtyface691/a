@@ -255,9 +255,10 @@ test('ventas del día y cierre registran al cajero y los productos', async () =>
 });
 
 test('una base de la versión 1.0 se actualiza sin perder datos', async () => {
-  const initSqlJs = require('sql.js');
-  const SQL = await initSqlJs();
-  const vieja = new SQL.Database();
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cajaluz-'));
+  const archivo = path.join(dir, 'caja.db');
+  const vieja = new DatabaseSync(archivo);
   vieja.exec(`CREATE TABLE cajas (id INTEGER PRIMARY KEY AUTOINCREMENT, apertura TEXT NOT NULL, cierre TEXT,
     monto_inicial INTEGER NOT NULL DEFAULT 0, efectivo_contado INTEGER, notas TEXT DEFAULT '');
     CREATE TABLE ventas (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, caja_id INTEGER NOT NULL,
@@ -265,9 +266,7 @@ test('una base de la versión 1.0 se actualiza sin perder datos', async () => {
     anulada INTEGER NOT NULL DEFAULT 0, motivo_anulacion TEXT DEFAULT '');
     INSERT INTO cajas (apertura, monto_inicial) VALUES ('2026-12-01T09:00:00', 5000);
     INSERT INTO ventas (fecha, caja_id, total, medio_pago) VALUES ('2026-12-01T10:00:00', 1, 2500, 'efectivo');`);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cajaluz-'));
-  const archivo = path.join(dir, 'caja.db');
-  fs.writeFileSync(archivo, Buffer.from(vieja.export()));
+  vieja.close();
   const bd = await BaseDatos.abrir(archivo);
   assert.strictEqual(bd.hayUsuarios(), false);
   const dia = bd.ventasDelDia('2026-12-01');
@@ -311,7 +310,7 @@ test('una base con stock anterior queda todo en la bodega Tienda', async () => {
   const { bd, archivo } = await nueva();
   const p = bd.guardarProducto({ nombre: 'Leche', precio: 1000, stock: 7 });
   // Simula una base 1.0: sin filas de stock por bodega.
-  bd.db.run('DELETE FROM stock_bodega');
+  bd.ejecutar('DELETE FROM stock_bodega');
   bd.cerrar();
   const bd2 = await BaseDatos.abrir(archivo);
   assert.strictEqual(bd2.stockEnBodega(p.id, bd2.bodegaVenta().id), 7);
@@ -560,23 +559,42 @@ test('revisarRespaldo reconoce un respaldo y rechaza otros archivos', async () =
 
 // ---------- robustez del backend (2.1) ----------
 
-test('si el disco falla después de vender, la venta no se informa como fallida y se guarda al reintentar', async () => {
+test('cada venta queda en el disco al confirmarse y, si la escritura falla, se deshace completa', async () => {
   const { bd, archivo } = await nueva();
   const p = bd.guardarProducto({ codigo: '1', nombre: 'Pan', precio: 1000, stock: 10 });
   bd.abrirCaja(0);
-  const original = bd.guardar.bind(bd);
-  let falla = true;
-  bd.guardar = function () {
-    if (falla) throw new Error('disco lleno');
-    return original();
-  };
   const v = bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 2 }], medio_pago: 'debito' });
-  assert.ok(v.id, 'la venta queda hecha');
-  assert.deepStrictEqual(bd.estadoGuardado(), { pendiente: true, error: 'disco lleno' });
-  falla = false;
+  // Otra conexión (como si el programa se hubiera cortado) ya ve la venta, sin llamar a guardar().
+  const { DatabaseSync } = require('node:sqlite');
+  const otra = new DatabaseSync(archivo, { readOnly: true });
+  assert.strictEqual(otra.prepare('SELECT total FROM ventas WHERE id = ?').get(v.id).total, 2000);
+  otra.close();
+  // Falla a mitad de la venta (como un disco lleno): no queda nada a medias.
+  bd.db.exec("CREATE TEMP TRIGGER falla BEFORE INSERT ON venta_pagos BEGIN SELECT RAISE(ABORT, 'disco lleno'); END");
+  assert.throws(() => bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 3 }], medio_pago: 'debito' }), /disco lleno/);
+  assert.strictEqual(bd.productoPorId(p.id).stock, 8);
+  assert.strictEqual(bd.ventasDeCaja(bd.cajaAbierta().id).length, 1);
   assert.deepStrictEqual(bd.estadoGuardado(), { pendiente: false, error: '' });
-  const otra = await BaseDatos.abrir(archivo);
-  assert.strictEqual(otra.obtenerVenta(v.id).total, 2000);
+});
+
+test('respaldo comprimido: ocupa menos, se revisa y se puede recuperar', async () => {
+  const { bd, archivo } = await nueva();
+  for (let i = 0; i < 300; i++) bd.guardarProducto({ codigo: `C${i}`, nombre: `Producto número ${i}`, precio: 1000 + i });
+  const destino = path.join(path.dirname(archivo), 'CajaLuz_prueba.db.gz');
+  bd.copiaComprimida(destino);
+  assert.ok(fs.statSync(destino).size < fs.statSync(archivo).size / 2, 'el respaldo comprimido es más chico');
+  const info = await BaseDatos.revisarRespaldo(destino);
+  assert.strictEqual(info.productos, 300);
+  // Un .gz cortado (pendrive lleno) se rechaza.
+  const cortado = path.join(path.dirname(archivo), 'CajaLuz_cortado.db.gz');
+  fs.writeFileSync(cortado, fs.readFileSync(destino).subarray(0, 200));
+  await assert.rejects(BaseDatos.revisarRespaldo(cortado), /no es un respaldo/);
+  // Recuperar: se descomprime sobre el archivo de datos y abre con todo.
+  const { descomprimirRespaldo } = require('../src/db');
+  const recuperado = path.join(path.dirname(archivo), 'recuperado.db');
+  descomprimirRespaldo(destino, recuperado);
+  const otra = await BaseDatos.abrir(recuperado);
+  assert.strictEqual(otra.buscarProductos('Producto número 299').length, 1);
 });
 
 test('el control de relaciones sigue activo después de guardar', async () => {
