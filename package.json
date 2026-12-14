@@ -10,10 +10,10 @@
     "build:win": "electron-packager . CajaLuz --platform=win32 --arch=x64 --out=dist --overwrite --ignore=^/dist --ignore=^/test --ignore=^/plantillas --ignore=\"^/node_modules/sql\\.js/(?!package\\.json$|dist/sql-wasm\\.(js|wasm)$|dist/?$)\" --app-copyright=CajaLuz --win32metadata.CompanyName=CajaLuz --win32metadata.ProductName=CajaLuz --win32metadata.FileDescription=\"Punto de venta CajaLuz\""
   },
   "dependencies": {
-    "sql.js": "^1.12.0"
+    "sql.js": "^1.17.0"
   },
   "devDependencies": {
-    "electron": "^33.2.0",
-    "@electron/packager": "^18.3.6"
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.7.0"
   }
 }

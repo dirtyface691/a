@@ -98,6 +98,8 @@ Anote todo lo que falte o moleste. Con eso se prepara la versión siguiente.
 
 - Código: `src/db.js` (base de datos y reglas), `src/main.js` (ventana, impresión y respaldos),
   `src/ui/` (pantallas).
+- Requiere Node.js 22.12 o más nuevo (lo pide @electron/packager). Usa Electron 45 (soporte hasta abril de 2027);
+  revisar en https://releases.electronjs.org/schedule y actualizar antes de que pierda soporte.
 - Probar: `npm install` y luego `npm test` (30 pruebas de las reglas del negocio).
 - Ejecutar en desarrollo: `npm start`. Para usar datos de prueba aparte: variable `CAJALUZ_DATOS=C:\carpeta`.
 - Generar la versión para Windows: `npm run build:win` (queda en `dist/`).
