@@ -50,6 +50,15 @@ async function imprimir(html) {
   return r.ok;
 }
 
+// "Polera" + "M azul" -> "Polera M azul"
+function nombreProducto(p) {
+  return p.variante ? `${p.nombre} ${p.variante}` : p.nombre;
+}
+
+const UNIDAD = { un: '', kg: 'kg', lt: 'lt', mt: 'mt' };
+const esGranel = (p) => !!p.unidad && p.unidad !== 'un';
+const conUnidad = (n, p) => `${cantidad(n)}${p && UNIDAD[p.unidad] ? ` ${UNIDAD[p.unidad]}` : ''}`;
+
 function claseStock(p) {
   if (p.stock < 0) return 'negativo';
   if (p.stock <= p.stock_minimo) return 'bajo-stock';
@@ -92,8 +101,8 @@ function crearBuscador(input, lista, alElegir, { conCantidad = false } = {}) {
     lista.innerHTML = resultados
       .map(
         (p, i) => `<li data-i="${i}" class="${i === marcado ? 'marcada' : ''}">
-          <span>${esc(p.nombre)}</span>
-          <span class="detalle">${esc(p.codigo || 's/código')} · ${pesos(p.precio)} · stock <span class="${claseStock(p)}">${cantidad(p.stock)}</span></span>
+          <span>${esc(nombreProducto(p))}</span>
+          <span class="detalle">${esc(p.codigo || 's/código')} · ${pesos(p.precio)}${esGranel(p) ? `/${UNIDAD[p.unidad]}` : ''} · stock <span class="${claseStock(p)}">${conUnidad(p.stock, p)}</span></span>
         </li>`
       )
       .join('');
@@ -102,7 +111,7 @@ function crearBuscador(input, lista, alElegir, { conCantidad = false } = {}) {
 
   function separar(texto) {
     const m = conCantidad && texto.match(/^\s*(\d+(?:[.,]\d+)?)\s*\*\s*(.+)$/);
-    return m ? { cant: leerCantidad(m[1]), texto: m[2].trim() } : { cant: 1, texto: texto.trim() };
+    return m ? { cant: leerCantidad(m[1]), texto: m[2].trim(), explicita: true } : { cant: 1, texto: texto.trim() };
   }
 
   async function buscar() {
@@ -116,10 +125,10 @@ function crearBuscador(input, lista, alElegir, { conCantidad = false } = {}) {
     dibujar();
   }
 
-  function elegir(p, cant) {
+  function elegir(p, cant, explicita = false) {
     cerrar();
     input.value = '';
-    alElegir(p, cant);
+    alElegir(p, cant, explicita);
   }
 
   input.addEventListener('input', () => {
@@ -142,14 +151,14 @@ function crearBuscador(input, lista, alElegir, { conCantidad = false } = {}) {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       clearTimeout(temporizador);
-      const { cant, texto } = separar(input.value);
+      const { cant, texto, explicita } = separar(input.value);
       if (!texto) return;
       try {
         // El lector de código de barras escribe el código y presiona Enter: primero se busca exacto.
         const exacto = await llamar('productoPorCodigo', texto);
-        if (exacto) return elegir(exacto, cant);
+        if (exacto) return elegir(exacto, cant, explicita);
         if (!resultados.length) await buscar();
-        if (marcado >= 0 && resultados[marcado]) return elegir(resultados[marcado], cant);
+        if (marcado >= 0 && resultados[marcado]) return elegir(resultados[marcado], cant, explicita);
         aviso(`No se encontró "${texto}"`, 'error');
         input.select();
       } catch (err) {
@@ -162,8 +171,8 @@ function crearBuscador(input, lista, alElegir, { conCantidad = false } = {}) {
     const li = e.target.closest('li');
     if (!li) return;
     e.preventDefault();
-    const { cant } = separar(input.value);
-    elegir(resultados[Number(li.dataset.i)], cant);
+    const { cant, explicita } = separar(input.value);
+    elegir(resultados[Number(li.dataset.i)], cant, explicita);
     input.focus();
   });
 
@@ -183,6 +192,19 @@ function mostrarVista(nombre) {
   for (const b of $$('#menu button')) b.classList.toggle('activo', b.dataset.vista === nombre);
   for (const v of $$('.vista')) v.classList.toggle('activa', v.id === `vista-${nombre}`);
   if (alMostrar[nombre]) alMostrar[nombre]().catch(error);
+  actualizarAlertas().catch(() => {});
+}
+
+async function actualizarAlertas() {
+  const btn = $('#alertas-btn');
+  if (!esAdmin()) {
+    btn.hidden = true;
+    return;
+  }
+  const a = await llamar('alertas');
+  btn.hidden = a.total === 0;
+  btn.textContent = `⚠ ${a.total} ${a.total === 1 ? 'alerta' : 'alertas'}`;
+  btn.title = `${a.stockBajo.length} con stock bajo · ${a.porVencer.length} por vencer`;
 }
 
 $('#menu').addEventListener('click', (e) => {
@@ -194,7 +216,8 @@ async function actualizarEstadoCaja() {
   const caja = await llamar('cajaAbierta');
   const el = $('#estado-caja');
   if (caja) {
-    el.textContent = `Caja abierta desde ${fechaHora(caja.apertura)}`;
+    el.textContent = `Caja abierta · ${fechaHora(caja.apertura).slice(11)}`;
+    el.title = `Caja abierta desde ${fechaHora(caja.apertura)}`;
     el.className = 'estado abierta';
   } else {
     el.textContent = 'Caja cerrada';
@@ -221,7 +244,7 @@ function agregarAlCarrito(p, cant = 1) {
   else i = venta.items.push({ producto: p, cantidad: cant, precio: p.precio }) - 1;
   venta.ultimo = i;
   const enCarrito = venta.items[i].cantidad;
-  if (p.stock - enCarrito < 0) aviso(`Atención: "${p.nombre}" queda con stock ${cantidad(p.stock - enCarrito)}`, 'error');
+  if (p.stock - enCarrito < 0) aviso(`Atención: "${nombreProducto(p)}" queda con stock ${cantidad(p.stock - enCarrito)}`, 'error');
   dibujarCarrito();
 }
 
@@ -244,7 +267,7 @@ function dibujarCarrito() {
   ul.innerHTML = venta.items
     .map(
       (it, i) => `<li class="${i === venta.ultimo ? 'reciente' : ''}">
-        <div class="pedido-nombre">${esc(it.producto.nombre)}<span class="ayuda">${pesos(it.precio)} c/u</span></div>
+        <div class="pedido-nombre">${esc(nombreProducto(it.producto))}<span class="ayuda">${pesos(it.precio)} ${esGranel(it.producto) ? `por ${UNIDAD[it.producto.unidad]}` : 'c/u'}</span></div>
         <div class="pedido-cant">
           <button class="paso" data-menos="${i}" title="Uno menos">−</button>
           <input class="cant" data-i="${i}" value="${cantidad(it.cantidad)}">
@@ -292,20 +315,44 @@ function dibujarCategorias() {
       .join('');
 }
 
+// Agrupa las variantes de un mismo producto (mismo nombre y categoría) en un solo botón.
+function gruposDeBotones(lista) {
+  const grupos = new Map();
+  for (const p of lista) {
+    const clave = `${p.categoria}\u0000${p.nombre.toLowerCase()}`;
+    if (!grupos.has(clave)) grupos.set(clave, []);
+    grupos.get(clave).push(p);
+  }
+  return [...grupos.values()];
+}
+
 function dibujarBotones() {
   const lista = catalogo.categoria
     ? catalogo.productos.filter((p) => (p.categoria || SIN_CATEGORIA) === catalogo.categoria)
     : catalogo.productos;
+  catalogo.grupos = gruposDeBotones(lista);
   $('#v-botones').innerHTML = lista.length
-    ? lista
-        .map(
-          (p) => `<button class="prod ${claseCategoria(p.categoria)}" data-id="${p.id}">
-            <span class="prod-nombre">${esc(p.nombre)}</span>
-            <span class="prod-precio">${pesos(p.precio)}</span>
-            <span class="prod-stock ${claseStock(p)}">Stock ${cantidad(p.stock)}</span>
+    ? catalogo.grupos
+        .map((g, i) => {
+          const p = g[0];
+          if (g.length > 1) {
+            const precios = g.map((x) => x.precio);
+            const min = Math.min(...precios);
+            const stock = g.reduce((s, x) => s + x.stock, 0);
+            return `<button class="prod ${claseCategoria(p.categoria)}" data-grupo="${i}" data-ids="${g.map((x) => x.id).join(',')}">
+              <span class="prod-nombre">${esc(p.nombre)}</span>
+              <span class="prod-precio">${min === Math.max(...precios) ? '' : 'desde '}${pesos(min)}</span>
+              <span class="prod-stock">${g.length} variantes · stock ${cantidad(stock)}</span>
+              <span class="prod-marca" hidden></span>
+            </button>`;
+          }
+          return `<button class="prod ${claseCategoria(p.categoria)}" data-grupo="${i}" data-ids="${p.id}">
+            <span class="prod-nombre">${esc(nombreProducto(p))}</span>
+            <span class="prod-precio">${pesos(p.precio)}${esGranel(p) ? `<small>/${UNIDAD[p.unidad]}</small>` : ''}</span>
+            <span class="prod-stock ${claseStock(p)}">Stock ${conUnidad(p.stock, p)}</span>
             <span class="prod-marca" hidden></span>
-          </button>`
-        )
+          </button>`;
+        })
         .join('')
     : `<p class="vacio">${esAdmin() ? 'No hay productos. Créelos en la pestaña Productos.' : 'No hay productos cargados. Avise al administrador.'}</p>`;
   marcarBotones();
@@ -315,13 +362,87 @@ function dibujarBotones() {
 function marcarBotones() {
   const enPedido = new Map(venta.items.map((it) => [it.producto.id, it.cantidad]));
   for (const b of $$('#v-botones .prod')) {
-    const c = enPedido.get(Number(b.dataset.id));
+    const c = b.dataset.ids.split(',').reduce((s, id) => s + (enPedido.get(Number(id)) || 0), 0);
     const marca = b.querySelector('.prod-marca');
     marca.hidden = !c;
     marca.textContent = c ? cantidad(c) : '';
     b.classList.toggle('en-pedido', !!c);
   }
 }
+
+// Ventana para elegir variante o escribir el peso de un producto a granel.
+const eleccion = { producto: null };
+
+function cerrarEleccion() {
+  $('#dlg-elegir').close();
+  $('#v-buscar').focus();
+}
+
+function pedirGranel(p) {
+  eleccion.producto = p;
+  $('#el-titulo').textContent = nombreProducto(p);
+  $('#el-variantes').hidden = true;
+  $('#el-granel').hidden = false;
+  $('#el-aceptar').hidden = false;
+  $('#el-granel-etiqueta').textContent = `Cantidad en ${UNIDAD[p.unidad]} (${pesos(p.precio)} por ${UNIDAD[p.unidad]})`;
+  $('#el-cantidad').value = '';
+  $('#el-granel-total').textContent = '';
+  if (!$('#dlg-elegir').open) $('#dlg-elegir').showModal();
+  $('#el-cantidad').focus();
+}
+
+function elegirProducto(p) {
+  if (esGranel(p)) return pedirGranel(p);
+  if ($('#dlg-elegir').open) cerrarEleccion();
+  agregarAlCarrito(p, 1);
+}
+
+function mostrarVariantes(grupo) {
+  eleccion.producto = null;
+  $('#el-titulo').textContent = `${grupo[0].nombre}: elija la variante`;
+  $('#el-granel').hidden = true;
+  $('#el-aceptar').hidden = true;
+  $('#el-variantes').hidden = false;
+  $('#el-variantes').innerHTML = grupo
+    .map(
+      (p) => `<button class="prod ${claseCategoria(p.categoria)}" data-id="${p.id}">
+        <span class="prod-nombre">${esc(p.variante || '(sin variante)')}</span>
+        <span class="prod-precio">${pesos(p.precio)}</span>
+        <span class="prod-stock ${claseStock(p)}">Stock ${conUnidad(p.stock, p)}</span>
+      </button>`
+    )
+    .join('');
+  $('#dlg-elegir').showModal();
+}
+
+function aceptarGranel() {
+  const c = leerCantidad($('#el-cantidad').value);
+  if (!Number.isFinite(c) || c <= 0) {
+    aviso('Escriba la cantidad', 'error');
+    return $('#el-cantidad').focus();
+  }
+  const p = eleccion.producto;
+  cerrarEleccion();
+  agregarAlCarrito(p, c);
+}
+
+$('#el-variantes').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-id]');
+  if (!b) return;
+  const p = catalogo.productos.find((x) => x.id === Number(b.dataset.id));
+  if (p) elegirProducto(p);
+});
+$('#el-cantidad').addEventListener('input', () => {
+  const c = leerCantidad($('#el-cantidad').value);
+  const p = eleccion.producto;
+  $('#el-granel-total').textContent = p && Number.isFinite(c) && c > 0 ? `Total: ${pesos(c * p.precio)}` : '';
+});
+$('#el-granel').addEventListener('submit', (e) => {
+  e.preventDefault();
+  aceptarGranel();
+});
+$('#el-aceptar').addEventListener('click', aceptarGranel);
+$('#el-cancelar').addEventListener('click', cerrarEleccion);
 
 $('#v-categorias').addEventListener('click', (e) => {
   const b = e.target.closest('[data-categoria]');
@@ -333,8 +454,10 @@ $('#v-categorias').addEventListener('click', (e) => {
 $('#v-botones').addEventListener('click', (e) => {
   const b = e.target.closest('.prod');
   if (!b) return;
-  const p = catalogo.productos.find((x) => x.id === Number(b.dataset.id));
-  if (p) agregarAlCarrito(p, 1);
+  const grupo = catalogo.grupos[Number(b.dataset.grupo)];
+  if (!grupo) return;
+  if (grupo.length > 1) mostrarVariantes(grupo);
+  else elegirProducto(grupo[0]);
 });
 
 function dibujarBilletes(total) {
@@ -466,7 +589,12 @@ async function verVenta(id) {
   mostrarDetalle(html, botones);
 }
 
-crearBuscador($('#v-buscar'), $('#v-sugerencias'), agregarAlCarrito, { conCantidad: true });
+crearBuscador(
+  $('#v-buscar'),
+  $('#v-sugerencias'),
+  (p, cant, explicita) => (esGranel(p) && !explicita ? pedirGranel(p) : agregarAlCarrito(p, cant)),
+  { conCantidad: true }
+);
 
 $('#v-carrito').addEventListener('change', (e) => {
   if (!e.target.matches('input.cant')) return;
@@ -534,11 +662,11 @@ async function dibujarProductos() {
         .map(
           (p) => `<tr class="${p.activo ? '' : 'inactivo'}">
             <td>${esc(p.codigo || '')}</td>
-            <td>${esc(p.nombre)}</td>
+            <td>${esc(nombreProducto(p))}${p.vence ? ` <span class="ayuda">vence ${fecha(p.vence)}</span>` : ''}</td>
             <td>${esc(p.categoria)}</td>
             <td class="num">${pesos(p.costo)}</td>
-            <td class="num">${pesos(p.precio)}</td>
-            <td class="num ${claseStock(p)}">${cantidad(p.stock)}</td>
+            <td class="num">${pesos(p.precio)}${esGranel(p) ? `/${UNIDAD[p.unidad]}` : ''}</td>
+            <td class="num ${claseStock(p)}">${conUnidad(p.stock, p)}</td>
             <td class="num">
               <button class="mini" data-editar="${p.id}">Editar</button>
               <button class="mini" data-movs="${p.id}">Movimientos</button>
@@ -555,7 +683,8 @@ async function abrirProducto(id) {
   $('#prod-error').textContent = '';
   const cats = await llamar('categorias');
   $('#lista-categorias').innerHTML = cats.map((c) => `<option value="${esc(c)}">`).join('');
-  let p = { id: '', codigo: '', nombre: '', categoria: '', costo: 0, precio: 0, stock: 0, stock_minimo: 0, activo: 1 };
+  let p = { id: '', codigo: '', nombre: '', categoria: '', costo: 0, precio: 0, stock: 0, stock_minimo: 0, activo: 1,
+    variante: '', unidad: 'un', stock_maximo: 0, vence: '' };
   if (id) p = await llamar('productoPorId', id);
   form.id.value = p.id || '';
   form.codigo.value = p.codigo || '';
@@ -567,6 +696,10 @@ async function abrirProducto(id) {
   form.stock.disabled = !!id;
   $('#prod-stock-label').firstChild.textContent = id ? 'Stock actual (se cambia en Stock) ' : 'Stock inicial ';
   form.stock_minimo.value = p.stock_minimo ? cantidad(p.stock_minimo) : '';
+  form.stock_maximo.value = p.stock_maximo ? cantidad(p.stock_maximo) : '';
+  form.variante.value = p.variante || '';
+  form.unidad.value = p.unidad || 'un';
+  form.vence.value = p.vence || '';
   form.activo.checked = !!p.activo;
   $('#prod-titulo').textContent = id ? 'Editar producto' : 'Nuevo producto';
   actualizarMargen();
@@ -591,6 +724,7 @@ $('#prod-form').addEventListener('submit', async (e) => {
   const form = e.target;
   const stock = leerCantidad(form.stock.value);
   const minimo = leerCantidad(form.stock_minimo.value);
+  const maximo = leerCantidad(form.stock_maximo.value);
   try {
     await llamar('guardarProducto', {
       id: form.id.value ? Number(form.id.value) : undefined,
@@ -601,6 +735,10 @@ $('#prod-form').addEventListener('submit', async (e) => {
       precio: leerPesos(form.precio.value),
       stock: Number.isFinite(stock) ? stock : 0,
       stock_minimo: Number.isFinite(minimo) ? minimo : 0,
+      stock_maximo: Number.isFinite(maximo) ? maximo : 0,
+      variante: form.variante.value,
+      unidad: form.unidad.value,
+      vence: form.vence.value || null,
       activo: form.activo.checked,
     });
     $('#dlg-producto').close();
@@ -621,20 +759,23 @@ $('#prod-form').codigo.addEventListener('keydown', (e) => {
 async function verMovimientos(id) {
   const p = await llamar('productoPorId', id);
   const movs = await llamar('movimientosProducto', id);
-  const TIPOS = { venta: 'Venta', entrada: 'Entrada', ajuste: 'Ajuste', anulacion: 'Anulación', inicial: 'Stock inicial' };
+  const porBodega = await llamar('stockPorBodega', id);
+  const TIPOS = { venta: 'Venta', entrada: 'Entrada', ajuste: 'Ajuste', anulacion: 'Anulación', inicial: 'Stock inicial', traslado: 'Traslado', merma: 'Merma' };
   const filas = movs
     .map(
-      (m) => `<tr><td>${fechaHora(m.fecha)}</td><td>${TIPOS[m.tipo] || esc(m.tipo)}</td>
-        <td>${esc(m.referencia)}${m.nota ? ` <span class="ayuda">${esc(m.nota)}</span>` : ''}</td>
+      (m) => `<tr><td>${fechaHora(m.fecha)}</td><td>${TIPOS[m.tipo] || esc(m.tipo)}</td><td>${esc(m.bodega || '')}</td>
+        <td>${esc(m.referencia)}${m.nota ? ` <span class="ayuda">${esc(m.nota)}</span>` : ''}${m.usuario ? ` <span class="ayuda">· ${esc(m.usuario)}</span>` : ''}</td>
         <td class="num ${m.cantidad < 0 ? 'negativo' : ''}">${m.cantidad > 0 ? '+' : ''}${cantidad(m.cantidad)}</td>
         <td class="num">${cantidad(m.stock_resultante)}</td></tr>`
     )
     .join('');
   mostrarDetalle(
-    `<h2>${esc(p.nombre)}</h2>
-     <p class="ayuda">Stock actual: <strong class="${claseStock(p)}">${cantidad(p.stock)}</strong> · últimos ${movs.length} movimientos</p>
-     <table class="tabla"><thead><tr><th>Fecha</th><th>Tipo</th><th>Referencia</th><th class="num">Cantidad</th><th class="num">Stock</th></tr></thead>
-     <tbody>${filas || '<tr><td colspan="5" class="vacio">Sin movimientos</td></tr>'}</tbody></table>`
+    `<h2>${esc(nombreProducto(p))}</h2>
+     <p class="ayuda">Stock total: <strong class="${claseStock(p)}">${conUnidad(p.stock, p)}</strong>
+       ${porBodega.map((b) => ` · ${esc(b.nombre)}: <strong>${cantidad(b.cantidad)}</strong>`).join('')}
+       · últimos ${movs.length} movimientos</p>
+     <table class="tabla"><thead><tr><th>Fecha</th><th>Tipo</th><th>Bodega</th><th>Referencia</th><th class="num">Cantidad</th><th class="num">Stock total</th></tr></thead>
+     <tbody>${filas || '<tr><td colspan="6" class="vacio">Sin movimientos</td></tr>'}</tbody></table>`
   );
 }
 
@@ -670,8 +811,120 @@ alMostrar.productos = async () => {
 };
 
 // ------------------------------------------------------------------
-// STOCK: entradas y ajustes
+// STOCK: alertas, entradas, traslados, mermas, ajustes, tomas de inventario y bodegas
 // ------------------------------------------------------------------
+let subStock = 'alertas';
+let bodegas = [];
+
+async function cargarBodegas() {
+  bodegas = await llamar('listarBodegas');
+  const venta = String(config.bodega_venta || (bodegas[0] && bodegas[0].id) || '');
+  for (const sel of $$('.sel-bodega')) {
+    const antes = sel.value;
+    sel.innerHTML = bodegas.map((b) => `<option value="${b.id}">${esc(b.nombre)}</option>`).join('');
+    sel.value = bodegas.some((b) => String(b.id) === antes) ? antes : venta;
+  }
+  // Por defecto el traslado va de la segunda bodega (la de atrás) a la de venta.
+  if (bodegas.length > 1 && $('#t-origen').value === $('#t-destino').value) {
+    const otra = bodegas.find((b) => String(b.id) !== venta);
+    if (otra) $('#t-origen').value = otra.id;
+  }
+}
+
+function mostrarSubStock(nombre) {
+  subStock = nombre;
+  for (const b of $$('#s-pestanas button')) b.classList.toggle('activo', b.dataset.sub === nombre);
+  for (const d of $$('#vista-stock .sub')) d.classList.toggle('activa', d.id === `sub-${nombre}`);
+  const accion = {
+    alertas: dibujarAlertas,
+    entrada: async () => {
+      dibujarEntrada();
+      $('#e-buscar').focus();
+    },
+    traslado: async () => {
+      dibujarTraslado();
+      $('#t-buscar').focus();
+    },
+    merma: async () => $('#m-buscar').focus(),
+    ajuste: async () => $('#a-buscar').focus(),
+    toma: dibujarToma,
+    bodegas: dibujarBodegas,
+  }[nombre];
+  if (accion) accion().catch(error);
+}
+
+$('#s-pestanas').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sub]');
+  if (b) mostrarSubStock(b.dataset.sub);
+});
+
+// ---------- alertas y sugerido de compra ----------
+let sugerido = [];
+const COLUMNAS_SUGERIDO = [
+  { titulo: 'Código', texto: (f) => f.codigo || '' },
+  { titulo: 'Producto', texto: (f) => nombreProducto(f) },
+  { titulo: 'Categoría', texto: (f) => f.categoria },
+  { titulo: 'Stock', num: true, texto: (f) => cantidad(f.stock), csv: (f) => String(f.stock).replace('.', ',') },
+  { titulo: 'Mínimo', num: true, texto: (f) => cantidad(f.stock_minimo), csv: (f) => String(f.stock_minimo).replace('.', ',') },
+  { titulo: 'Pedir', num: true, texto: (f) => cantidad(f.pedir), csv: (f) => String(f.pedir).replace('.', ',') },
+  { titulo: 'Costo estimado', num: true, texto: (f) => pesos(f.costo_estimado), csv: (f) => f.costo_estimado },
+];
+
+async function dibujarAlertas() {
+  const a = await llamar('alertas');
+  $('#al-dias').textContent = `Productos con stock que vencen en los próximos ${a.dias} días (se cambia en Configuración).`;
+  $('#al-vencer tbody').innerHTML = a.porVencer.length
+    ? a.porVencer
+        .map(
+          (p) => `<tr><td>${esc(nombreProducto(p))}</td>
+          <td class="${p.vencido ? 'negativo' : 'bajo-stock'}">${fecha(p.vence)}${p.vencido ? ' (vencido)' : ''}</td>
+          <td class="num">${conUnidad(p.stock, p)}</td>
+          <td class="num"><button class="mini" data-editar="${p.id}">Cambiar fecha</button>
+            <button class="mini peligro" data-merma="${p.id}">Merma</button></td></tr>`
+        )
+        .join('')
+    : '<tr><td colspan="4" class="vacio">Nada por vencer.</td></tr>';
+  $('#a-bajo tbody').innerHTML = a.stockBajo.length
+    ? a.stockBajo
+        .map((p) => `<tr><td>${esc(nombreProducto(p))}</td><td class="num ${claseStock(p)}">${conUnidad(p.stock, p)}</td><td class="num">${cantidad(p.stock_minimo)}</td></tr>`)
+        .join('')
+    : '<tr><td colspan="3" class="vacio">Todo en orden.</td></tr>';
+  sugerido = await llamar('sugeridoCompra');
+  $('#sg-tabla tbody').innerHTML = sugerido.length
+    ? sugerido
+        .map(
+          (p) => `<tr><td>${esc(nombreProducto(p))}</td><td>${esc(p.categoria)}</td>
+          <td class="num ${claseStock(p)}">${cantidad(p.stock)}</td><td class="num">${cantidad(p.stock_minimo)}</td>
+          <td class="num">${p.stock_maximo ? cantidad(p.stock_maximo) : '-'}</td>
+          <td class="num"><strong>${cantidad(p.pedir)}</strong></td><td class="num">${pesos(p.costo_estimado)}</td></tr>`
+        )
+        .join('') +
+      `<tr><td colspan="6"><strong>Total estimado</strong></td><td class="num"><strong>${pesos(sugerido.reduce((s, p) => s + p.costo_estimado, 0))}</strong></td></tr>`
+    : '<tr><td colspan="7" class="vacio">No hay productos para reponer. (Solo se consideran los que tienen stock mínimo.)</td></tr>';
+  actualizarAlertas().catch(() => {});
+}
+
+$('#al-vencer').addEventListener('click', async (e) => {
+  const ed = e.target.closest('[data-editar]');
+  if (ed) return abrirProducto(Number(ed.dataset.editar)).catch(error);
+  const mm = e.target.closest('[data-merma]');
+  if (mm) {
+    const p = await llamar('productoPorId', Number(mm.dataset.merma));
+    mostrarSubStock('merma');
+    elegirMerma(p).catch(error);
+    $('#m-motivo').value = 'vencido';
+  }
+});
+$('#sg-csv').addEventListener('click', async () => {
+  const r = await window.caja.exportarCSV(`Sugerido_de_compra_${hoyISO()}.csv`, csv(COLUMNAS_SUGERIDO, sugerido));
+  if (r.ok) aviso(`Guardado en ${r.valor}`, 'ok');
+  else if (r.error !== 'cancelado') error(r.error);
+});
+$('#sg-imprimir').addEventListener('click', () =>
+  imprimir(documentoTabla('Sugerido de compra', `Al ${fecha(hoyISO())}`, COLUMNAS_SUGERIDO, sugerido, config))
+);
+
+// ---------- entrada de mercadería ----------
 const entrada = [];
 
 function dibujarEntrada() {
@@ -679,15 +932,16 @@ function dibujarEntrada() {
     ? entrada
         .map(
           (it, i) => `<tr>
-          <td>${esc(it.producto.nombre)}</td>
-          <td class="num ${claseStock(it.producto)}">${cantidad(it.producto.stock)}</td>
+          <td>${esc(nombreProducto(it.producto))}</td>
+          <td class="num ${claseStock(it.producto)}">${conUnidad(it.producto.stock, it.producto)}</td>
           <td class="num"><input class="cant" data-i="${i}" data-campo="cantidad" value="${cantidad(it.cantidad)}"></td>
           <td class="num"><input class="costo" data-i="${i}" data-campo="costo" value="${it.costo}"></td>
+          <td><input class="fecha" type="date" data-i="${i}" data-campo="vence" value="${it.vence || ''}"></td>
           <td class="num"><button class="mini peligro" data-quitar="${i}">✕</button></td>
         </tr>`
         )
         .join('')
-    : '<tr><td colspan="5" class="vacio">Escanee los productos que llegaron.</td></tr>';
+    : '<tr><td colspan="6" class="vacio">Escanee los productos que llegaron.</td></tr>';
 }
 
 crearBuscador(
@@ -696,7 +950,7 @@ crearBuscador(
   (p, cant) => {
     const ya = entrada.find((it) => it.producto.id === p.id);
     if (ya) ya.cantidad += cant;
-    else entrada.push({ producto: p, cantidad: cant, costo: p.costo });
+    else entrada.push({ producto: p, cantidad: cant, costo: p.costo, vence: '' });
     dibujarEntrada();
   },
   { conCantidad: true }
@@ -710,6 +964,8 @@ $('#e-tabla').addEventListener('change', (e) => {
     const c = leerCantidad(inp.value);
     if (Number.isFinite(c) && c > 0) it.cantidad = c;
     else aviso('Cantidad no válida', 'error');
+  } else if (inp.dataset.campo === 'vence') {
+    it.vence = inp.value;
   } else {
     it.costo = leerPesos(inp.value);
   }
@@ -726,28 +982,139 @@ $('#e-guardar').addEventListener('click', async () => {
   try {
     await llamar('entradaMercaderia', {
       referencia: $('#e-ref').value,
-      items: entrada.map((it) => ({ producto_id: it.producto.id, cantidad: it.cantidad, costo: it.costo })),
+      bodega_id: Number($('#e-bodega').value),
+      items: entrada.map((it) => ({ producto_id: it.producto.id, cantidad: it.cantidad, costo: it.costo, vence: it.vence || undefined })),
     });
     aviso(`Entrada guardada: ${entrada.length} productos`, 'ok');
     entrada.length = 0;
     $('#e-ref').value = '';
     dibujarEntrada();
-    dibujarStockBajo();
+    actualizarAlertas().catch(() => {});
   } catch (e) {
     error(e);
   }
 });
 
+// ---------- traslados ----------
+const traslado = [];
+
+function dibujarTraslado() {
+  $('#t-tabla tbody').innerHTML = traslado.length
+    ? traslado
+        .map(
+          (it, i) => `<tr><td>${esc(nombreProducto(it.producto))}</td>
+          <td class="num">${cantidad(it.enOrigen)}</td>
+          <td class="num"><input class="cant" data-i="${i}" value="${cantidad(it.cantidad)}"></td>
+          <td class="num"><button class="mini peligro" data-quitar="${i}">✕</button></td></tr>`
+        )
+        .join('')
+    : '<tr><td colspan="4" class="vacio">Escanee los productos que va a mover.</td></tr>';
+}
+
+async function stockEn(productoId, bodegaId) {
+  const lista = await llamar('stockPorBodega', productoId);
+  const f = lista.find((b) => b.bodega_id === Number(bodegaId));
+  return f ? f.cantidad : 0;
+}
+
+crearBuscador(
+  $('#t-buscar'),
+  $('#t-sugerencias'),
+  async (p, cant) => {
+    const ya = traslado.find((it) => it.producto.id === p.id);
+    if (ya) ya.cantidad += cant;
+    else traslado.push({ producto: p, cantidad: cant, enOrigen: await stockEn(p.id, $('#t-origen').value) });
+    dibujarTraslado();
+  },
+  { conCantidad: true }
+);
+$('#t-origen').addEventListener('change', async () => {
+  for (const it of traslado) it.enOrigen = await stockEn(it.producto.id, $('#t-origen').value);
+  dibujarTraslado();
+});
+$('#t-tabla').addEventListener('change', (e) => {
+  if (!e.target.matches('input.cant')) return;
+  const c = leerCantidad(e.target.value);
+  if (Number.isFinite(c) && c > 0) traslado[Number(e.target.dataset.i)].cantidad = c;
+  else aviso('Cantidad no válida', 'error');
+  dibujarTraslado();
+});
+$('#t-tabla').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-quitar]');
+  if (!b) return;
+  traslado.splice(Number(b.dataset.quitar), 1);
+  dibujarTraslado();
+});
+$('#t-guardar').addEventListener('click', async () => {
+  if (!traslado.length) return aviso('Agregue al menos un producto', 'error');
+  try {
+    const r = await llamar('trasladar', {
+      origen_id: Number($('#t-origen').value),
+      destino_id: Number($('#t-destino').value),
+      nota: $('#t-nota').value,
+      items: traslado.map((it) => ({ producto_id: it.producto.id, cantidad: it.cantidad })),
+    });
+    aviso(`Traslado N° ${r.id} guardado`, 'ok');
+    traslado.length = 0;
+    $('#t-nota').value = '';
+    dibujarTraslado();
+  } catch (e) {
+    error(e);
+  }
+});
+
+// ---------- mermas ----------
+let productoMerma = null;
+
+async function elegirMerma(p) {
+  productoMerma = p;
+  $('#m-detalle').hidden = false;
+  $('#m-nombre').textContent = nombreProducto(p);
+  $('#m-actual').textContent = conUnidad(await stockEn(p.id, $('#m-bodega').value), p);
+  $('#m-cantidad').value = '';
+  $('#m-nota').value = '';
+  $('#m-cantidad').focus();
+}
+
+crearBuscador($('#m-buscar'), $('#m-sugerencias'), (p) => elegirMerma(p).catch(error));
+$('#m-bodega').addEventListener('change', () => productoMerma && elegirMerma(productoMerma).catch(error));
+$('#m-guardar').addEventListener('click', async () => {
+  if (!productoMerma) return;
+  const c = leerCantidad($('#m-cantidad').value);
+  if (!Number.isFinite(c) || c <= 0) return aviso('Escriba la cantidad', 'error');
+  try {
+    const p = await llamar('registrarMerma', {
+      producto_id: productoMerma.id,
+      cantidad: c,
+      motivo: $('#m-motivo').value,
+      nota: $('#m-nota').value,
+      bodega_id: Number($('#m-bodega').value),
+    });
+    aviso(`Merma registrada. ${nombreProducto(p)} queda con ${conUnidad(p.stock, p)}`, 'ok');
+    productoMerma = null;
+    $('#m-detalle').hidden = true;
+    $('#m-buscar').focus();
+    actualizarAlertas().catch(() => {});
+  } catch (e) {
+    error(e);
+  }
+});
+
+// ---------- ajuste rápido ----------
 let productoAjuste = null;
-crearBuscador($('#a-buscar'), $('#a-sugerencias'), (p) => {
+
+async function elegirAjuste(p) {
   productoAjuste = p;
   $('#a-detalle').hidden = false;
-  $('#a-nombre').textContent = p.nombre;
-  $('#a-actual').textContent = cantidad(p.stock);
-  $('#a-actual').className = claseStock(p);
+  $('#a-nombre').textContent = nombreProducto(p);
+  $('#a-actual').textContent = conUnidad(await stockEn(p.id, $('#a-bodega').value), p);
   $('#a-contado').value = '';
   $('#a-contado').focus();
-});
+}
+
+crearBuscador($('#a-buscar'), $('#a-sugerencias'), (p) => elegirAjuste(p).catch(error));
+$('#a-bodega').addEventListener('change', () => productoAjuste && elegirAjuste(productoAjuste).catch(error));
+
 async function guardarAjuste() {
   if (!productoAjuste) return;
   const contado = leerCantidad($('#a-contado').value);
@@ -757,12 +1124,13 @@ async function guardarAjuste() {
       producto_id: productoAjuste.id,
       stock_contado: contado,
       nota: $('#a-nota').value,
+      bodega_id: Number($('#a-bodega').value),
     });
-    aviso(`${p.nombre}: stock ajustado a ${cantidad(p.stock)}`, 'ok');
+    aviso(`${nombreProducto(p)}: stock ajustado (total ${conUnidad(p.stock, p)})`, 'ok');
     productoAjuste = null;
     $('#a-detalle').hidden = true;
     $('#a-buscar').focus();
-    dibujarStockBajo();
+    actualizarAlertas().catch(() => {});
   } catch (e) {
     error(e);
   }
@@ -772,19 +1140,258 @@ $('#a-contado').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') guardarAjuste();
 });
 
-async function dibujarStockBajo() {
-  const lista = await llamar('reporteStockBajo');
-  $('#a-bajo tbody').innerHTML = lista.length
-    ? lista
-        .map((p) => `<tr><td>${esc(p.nombre)}</td><td class="num ${claseStock(p)}">${cantidad(p.stock)}</td><td class="num">${cantidad(p.stock_minimo)}</td></tr>`)
-        .join('')
-    : '<tr><td colspan="3" class="vacio">Todo en orden.</td></tr>';
+// ---------- toma de inventario ----------
+let tomaActual = null;
+
+async function dibujarToma() {
+  const tomas = await llamar('tomasRecientes', 20);
+  const abierta = tomas.find((t) => t.estado === 'abierta');
+  const panel = $('#tm-panel');
+  if (abierta) {
+    tomaActual = await llamar('obtenerToma', abierta.id);
+    return dibujarTomaAbierta();
+  }
+  tomaActual = null;
+  const cats = await llamar('categorias');
+  const ESTADO = { abierta: 'Abierta', cerrada: 'Cerrada', cancelada: 'Cancelada' };
+  panel.innerHTML = `<div class="dos-columnas">
+    <div class="tarjeta">
+      <h2>Nueva toma de inventario</h2>
+      <p class="ayuda">El programa anota el stock que debería haber. Usted cuenta lo que hay (escaneando o escribiendo),
+        y al cerrar la toma cada producto contado queda con la cantidad contada. Lo que no cuente no cambia.</p>
+      <div class="fila">
+        <label>Bodega <select id="tm-bodega">${bodegas.map((b) => `<option value="${b.id}">${esc(b.nombre)}</option>`).join('')}</select></label>
+        <label>Categoría <select id="tm-categoria"><option value="">Todas</option>${cats.map((c) => `<option>${esc(c)}</option>`).join('')}</select></label>
+      </div>
+      <label>Nota <input id="tm-nota" type="text" placeholder="Ej.: inventario de fin de mes"></label>
+      <div class="pie-acciones"><button id="tm-iniciar" class="primario">Empezar a contar</button></div>
+    </div>
+    <div class="tarjeta">
+      <h2>Tomas anteriores</h2>
+      <table class="tabla"><thead><tr><th>N°</th><th>Fecha</th><th>Bodega</th><th>Estado</th><th class="num">Contados</th><th></th></tr></thead>
+      <tbody>${tomas.length ? tomas.map((t) => `<tr><td>${t.id}</td><td>${fechaHora(t.inicio)}</td><td>${esc(t.bodega)}${t.categoria ? ` · ${esc(t.categoria)}` : ''}</td>
+        <td>${ESTADO[t.estado] || esc(t.estado)}</td><td class="num">${t.contados} de ${t.total_items}</td>
+        <td class="num">${t.estado === 'cerrada' ? `<button class="mini" data-toma="${t.id}">Ver</button>` : ''}</td></tr>`).join('') : '<tr><td colspan="6" class="vacio">Todavía no hay tomas.</td></tr>'}</tbody></table>
+    </div>
+  </div>`;
+  $('#tm-bodega').value = config.bodega_venta || (bodegas[0] && bodegas[0].id);
+  $('#tm-iniciar').addEventListener('click', async () => {
+    try {
+      tomaActual = await llamar('iniciarToma', {
+        bodega_id: Number($('#tm-bodega').value),
+        categoria: $('#tm-categoria').value,
+        nota: $('#tm-nota').value,
+      });
+      dibujarTomaAbierta();
+    } catch (e) {
+      error(e);
+    }
+  });
+  panel.querySelector('.dos-columnas .tarjeta:last-child').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-toma]');
+    if (b) verTomaCerrada(await llamar('obtenerToma', Number(b.dataset.toma)));
+  });
 }
 
+function filasDiferencias(items) {
+  return items
+    .filter((i) => i.contado !== null)
+    .map((i) => {
+      const dif = i.ajuste !== null && i.ajuste !== undefined ? i.ajuste : i.contado - i.teorico;
+      return `<tr><td>${esc(nombreProducto(i))}</td><td class="num">${cantidad(i.teorico)}</td><td class="num">${cantidad(i.contado)}</td>
+        <td class="num ${dif < 0 ? 'negativo' : dif > 0 ? 'diferencia-ok' : ''}">${dif > 0 ? '+' : ''}${cantidad(dif)}</td>
+        <td class="num">${pesos(dif * i.costo)}</td></tr>`;
+    })
+    .join('');
+}
+
+function verTomaCerrada(t) {
+  const valor = t.items.filter((i) => i.ajuste).reduce((s, i) => s + i.ajuste * i.costo, 0);
+  mostrarDetalle(
+    `<h2>Toma de inventario N° ${t.id}</h2>
+     <p class="ayuda">${esc(t.bodega)}${t.categoria ? ` · ${esc(t.categoria)}` : ''} · ${fechaHora(t.inicio)} → ${fechaHora(t.cierre)}
+       <br>Diferencia valorizada a costo: <strong>${pesos(valor)}</strong></p>
+     <table class="tabla"><thead><tr><th>Producto</th><th class="num">Sistema</th><th class="num">Contado</th><th class="num">Ajuste</th><th class="num">Valor</th></tr></thead>
+     <tbody>${filasDiferencias(t.items) || '<tr><td colspan="5" class="vacio">No se contó ningún producto.</td></tr>'}</tbody></table>`
+  );
+}
+
+function dibujarTomaAbierta() {
+  const t = tomaActual;
+  const contados = t.items.filter((i) => i.contado !== null).length;
+  const conDif = t.items.filter((i) => i.contado !== null && i.contado !== i.teorico).length;
+  $('#tm-panel').innerHTML = `<div class="tarjeta">
+    <div class="acciones">
+      <h2>Toma de inventario N° ${t.id} · ${esc(t.bodega)}${t.categoria ? ` · ${esc(t.categoria)}` : ''}</h2>
+      <span class="espacio"></span>
+      <span class="ayuda">Contados ${contados} de ${t.items.length} · con diferencia ${conDif}</span>
+      <button id="tm-imprimir" class="secundario">Imprimir hoja de conteo</button>
+      <button id="tm-cancelar" class="peligro">Cancelar toma</button>
+      <button id="tm-cerrar" class="primario">Cerrar y ajustar stock</button>
+    </div>
+    <div class="buscador">
+      <input id="tm-buscar" type="text" autocomplete="off" placeholder="Escanee el producto: cada lectura suma 1 (o escriba 12*código)">
+      <ul id="tm-sugerencias" class="sugerencias" hidden></ul>
+    </div>
+    <div class="tabla-contenedor alto">
+      <table class="tabla" id="tm-tabla">
+        <thead><tr><th>Producto</th><th>Categoría</th><th class="num">Sistema</th><th class="num">Contado</th><th class="num">Diferencia</th></tr></thead>
+        <tbody>${t.items
+          .map((i) => {
+            const dif = i.contado === null ? null : i.contado - i.teorico;
+            return `<tr data-producto="${i.producto_id}"><td>${esc(nombreProducto(i))}<br><span class="ayuda">${esc(i.codigo || '')}</span></td>
+              <td>${esc(i.categoria)}</td><td class="num">${conUnidad(i.teorico, i)}</td>
+              <td class="num"><input class="cant" data-producto="${i.producto_id}" value="${i.contado === null ? '' : cantidad(i.contado)}" placeholder="-"></td>
+              <td class="num ${dif < 0 ? 'negativo' : dif > 0 ? 'diferencia-ok' : ''}">${dif === null ? '' : `${dif > 0 ? '+' : ''}${cantidad(dif)}`}</td></tr>`;
+          })
+          .join('')}</tbody>
+      </table>
+    </div>
+  </div>`;
+
+  const guardarConteo = async (productoId, valor) => {
+    await llamar('registrarConteo', t.id, productoId, valor);
+    tomaActual = await llamar('obtenerToma', t.id);
+    dibujarTomaAbierta();
+  };
+
+  crearBuscador(
+    $('#tm-buscar'),
+    $('#tm-sugerencias'),
+    async (p, cant, explicita) => {
+      const it = tomaActual.items.find((i) => i.producto_id === p.id);
+      // Cada lectura suma; con "12*código" se suman 12.
+      const nuevo = (it && it.contado !== null ? it.contado : 0) + (explicita ? cant : 1);
+      try {
+        await guardarConteo(p.id, Math.round(nuevo * 1000) / 1000);
+        aviso(`${nombreProducto(p)}: ${cantidad(nuevo)}`, 'ok');
+        const fila = $(`#tm-tabla tr[data-producto="${p.id}"]`);
+        if (fila) {
+          fila.scrollIntoView({ block: 'center' });
+          fila.classList.add('reciente');
+        }
+        $('#tm-buscar').focus();
+      } catch (e) {
+        error(e);
+      }
+    },
+    { conCantidad: true }
+  );
+  $('#tm-buscar').focus();
+
+  $('#tm-tabla').addEventListener('change', (e) => {
+    if (!e.target.matches('input.cant')) return;
+    const texto = e.target.value.trim();
+    const v = texto === '' ? null : leerCantidad(texto);
+    if (v !== null && (!Number.isFinite(v) || v < 0)) return aviso('Cantidad no válida', 'error');
+    guardarConteo(Number(e.target.dataset.producto), v).catch(error);
+  });
+  $('#tm-imprimir').addEventListener('click', () => {
+    const cols = [
+      { titulo: 'Código', texto: (f) => f.codigo || '' },
+      { titulo: 'Producto', texto: (f) => nombreProducto(f) },
+      { titulo: 'Categoría', texto: (f) => f.categoria },
+      { titulo: 'Contado', texto: () => '' },
+    ];
+    imprimir(documentoTabla(`Hoja de conteo N° ${t.id}`, `${t.bodega} · ${fecha(t.inicio)}`, cols, t.items, config));
+  });
+  $('#tm-cancelar').addEventListener('click', async () => {
+    if (!confirm('¿Cancelar esta toma de inventario? No se ajustará ningún stock.')) return;
+    try {
+      await llamar('cancelarToma', t.id);
+      dibujarToma();
+    } catch (e) {
+      error(e);
+    }
+  });
+  $('#tm-cerrar').addEventListener('click', async () => {
+    const n = tomaActual.items.filter((i) => i.contado !== null).length;
+    if (!n) return aviso('Todavía no ha contado ningún producto', 'error');
+    if (!confirm(`¿Cerrar la toma?\n\n${n} productos contados quedarán con la cantidad contada.\nLos ${tomaActual.items.length - n} no contados no cambian.`)) return;
+    try {
+      const cerrada = await llamar('cerrarToma', t.id);
+      aviso('Toma cerrada y stock ajustado', 'ok');
+      await dibujarToma();
+      verTomaCerrada(cerrada);
+      actualizarAlertas().catch(() => {});
+    } catch (e) {
+      error(e);
+    }
+  });
+}
+
+// ---------- bodegas ----------
+async function dibujarBodegas() {
+  const lista = await llamar('listarBodegas', { incluirInactivas: true });
+  const venta = Number(config.bodega_venta) || (lista.find((b) => b.activo) || {}).id;
+  $('#b-tabla tbody').innerHTML = lista
+    .map(
+      (b) => `<tr class="${b.activo ? '' : 'inactivo'}"><td>${esc(b.nombre)}${b.id === venta ? ' <span class="ayuda">(bodega de venta)</span>' : ''}</td>
+        <td class="num">${b.productos}</td><td class="num">${pesos(b.valor_costo)}</td><td>${b.activo ? 'Activa' : 'Desactivada'}</td>
+        <td class="num"><button class="mini" data-renombrar="${b.id}" data-nombre="${esc(b.nombre)}">Renombrar</button>
+          ${b.id === venta ? '' : `<button class="mini" data-activar="${b.id}" data-nombre="${esc(b.nombre)}" data-activo="${b.activo}">${b.activo ? 'Desactivar' : 'Activar'}</button>`}</td></tr>`
+    )
+    .join('');
+}
+
+$('#b-crear').addEventListener('click', async () => {
+  try {
+    await llamar('guardarBodega', { nombre: $('#b-nombre').value });
+    $('#b-nombre').value = '';
+    aviso('Bodega creada', 'ok');
+    await cargarBodegas();
+    dibujarBodegas();
+  } catch (e) {
+    error(e);
+  }
+});
+$('#b-tabla').addEventListener('click', async (e) => {
+  const ren = e.target.closest('[data-renombrar]');
+  const act = e.target.closest('[data-activar]');
+  try {
+    if (ren) {
+      // Electron no tiene prompt(): se usa la ventana de detalle.
+      const fila = ren.closest('tr');
+      mostrarDetalle(
+        `<h2>Renombrar bodega</h2><label>Nombre <input id="det-bodega" type="text" value="${esc(ren.dataset.nombre)}"></label>`,
+        [
+          {
+            texto: 'Guardar',
+            clase: 'primario',
+            accion: async () => {
+              try {
+                await llamar('guardarBodega', {
+                  id: Number(ren.dataset.renombrar),
+                  nombre: $('#det-bodega').value,
+                  activo: !fila.classList.contains('inactivo'),
+                });
+                await cargarBodegas();
+                dibujarBodegas();
+              } catch (err) {
+                error(err);
+                return true;
+              }
+            },
+          },
+        ]
+      );
+      $('#det-bodega').select();
+      return;
+    } else if (act) {
+      await llamar('guardarBodega', { id: Number(act.dataset.activar), nombre: act.dataset.nombre, activo: act.dataset.activo !== '1' });
+    } else {
+      return;
+    }
+    await cargarBodegas();
+    dibujarBodegas();
+  } catch (err) {
+    error(err);
+  }
+});
+
 alMostrar.stock = async () => {
-  dibujarEntrada();
-  await dibujarStockBajo();
-  $('#e-buscar').focus();
+  await cargarBodegas();
+  mostrarSubStock(subStock);
 };
 
 // ------------------------------------------------------------------
@@ -1168,9 +1775,12 @@ alMostrar.config = async () => {
   if (config.impresora && !impresoras.some((p) => p.nombre === config.impresora)) {
     sel.insertAdjacentHTML('beforeend', `<option value="${esc(config.impresora)}">${esc(config.impresora)} (no conectada)</option>`);
   }
+  const bodegas = await llamar('listarBodegas');
+  $('#cfg-bodega').innerHTML = bodegas.map((b) => `<option value="${b.id}">${esc(b.nombre)}</option>`).join('');
   for (const el of form.elements) {
     if (!el.name) continue;
-    if (CASILLAS.includes(el.name)) el.checked = config[el.name] === '1';
+    if (el.name === 'bodega_venta') el.value = config.bodega_venta || (bodegas[0] && bodegas[0].id) || '';
+    else if (CASILLAS.includes(el.name)) el.checked = config[el.name] === '1';
     else el.value = config[el.name] ?? '';
   }
   await dibujarUsuarios();
@@ -1226,13 +1836,15 @@ document.addEventListener('keydown', (e) => {
 let elegidoIngreso = null;
 
 function mostrarUsuario() {
-  $('#u-nombre').textContent = `${usuario.nombre} · ${NOMBRE_ROL[usuario.rol]}`;
+  $('#u-nombre').textContent = usuario.nombre;
+  $('#u-nombre').title = NOMBRE_ROL[usuario.rol];
 }
 
 async function mostrarIngreso() {
   usuario = null;
   elegidoIngreso = null;
   document.body.classList.remove('rol-admin', 'rol-cajero');
+  $('#alertas-btn').hidden = true;
   $('#ingreso').hidden = false;
   for (const d of $$('dialog[open]')) d.close();
   const { hayUsuarios } = await pedir(window.caja.sesion);
@@ -1320,6 +1932,10 @@ $('#ing-primero').addEventListener('submit', async (e) => {
   }
 });
 $('#u-salir').addEventListener('click', () => cerrarSesion().catch(error));
+$('#alertas-btn').addEventListener('click', () => {
+  subStock = 'alertas';
+  mostrarVista('stock');
+});
 
 // ------------------------------------------------------------------
 // Inicio

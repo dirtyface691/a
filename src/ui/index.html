@@ -18,6 +18,7 @@
       <button data-vista="reportes" data-rol="admin">Reportes</button>
       <button data-vista="config" data-rol="admin">Configuración</button>
     </nav>
+    <button id="alertas-btn" class="alertas-btn" data-rol="admin" hidden title="Ver alertas de stock y vencimiento"></button>
     <div id="estado-caja" class="estado"></div>
     <div class="usuario-actual">
       <span id="u-nombre"></span>
@@ -158,11 +159,65 @@
 
     <!-- ============ STOCK ============ -->
     <section id="vista-stock" class="vista">
-      <div class="dos-columnas">
+      <div class="subpestanas" id="s-pestanas">
+        <button data-sub="alertas" class="activo">Alertas y reposición</button>
+        <button data-sub="entrada">Entrada de mercadería</button>
+        <button data-sub="traslado">Traslados</button>
+        <button data-sub="merma">Mermas</button>
+        <button data-sub="ajuste">Ajuste rápido</button>
+        <button data-sub="toma">Toma de inventario</button>
+        <button data-sub="bodegas">Bodegas</button>
+      </div>
+
+      <!-- Alertas -->
+      <div class="sub activa" id="sub-alertas">
+        <div class="dos-columnas">
+          <div class="tarjeta">
+            <h2>Por vencer o vencidos</h2>
+            <p class="ayuda" id="al-dias"></p>
+            <div class="tabla-contenedor bajo">
+              <table class="tabla" id="al-vencer">
+                <thead><tr><th>Producto</th><th>Vence</th><th class="num">Stock</th><th></th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="tarjeta">
+            <h2>Stock bajo o negativo</h2>
+            <div class="tabla-contenedor bajo">
+              <table class="tabla" id="a-bajo">
+                <thead><tr><th>Producto</th><th class="num">Stock</th><th class="num">Mínimo</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="tarjeta separada">
+          <div class="acciones">
+            <h2>Sugerido de compra</h2>
+            <span class="espacio"></span>
+            <button id="sg-csv" class="secundario">Guardar para Excel</button>
+            <button id="sg-imprimir" class="secundario">Imprimir</button>
+          </div>
+          <p class="ayuda">Productos en su stock mínimo o bajo él. Se sugiere pedir hasta el stock máximo o,
+            si el producto no tiene máximo, hasta el doble del mínimo.</p>
+          <div class="tabla-contenedor">
+            <table class="tabla" id="sg-tabla">
+              <thead><tr><th>Producto</th><th>Categoría</th><th class="num">Stock</th><th class="num">Mínimo</th><th class="num">Máximo</th><th class="num">Pedir</th><th class="num">Costo estimado</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Entrada -->
+      <div class="sub" id="sub-entrada">
         <div class="tarjeta">
           <h2>Entrada de mercadería</h2>
-          <p class="ayuda">Para lo que llega del proveedor. Suma al stock.</p>
+          <p class="ayuda">Para lo que llega del proveedor. Suma al stock de la bodega elegida.
+            Si el producto vence, escriba la fecha del lote: se avisará antes de que venza.</p>
           <div class="fila">
+            <label>Bodega <select id="e-bodega" class="sel-bodega"></select></label>
             <label>N° de factura o guía <input id="e-ref" type="text"></label>
           </div>
           <div class="buscador">
@@ -170,33 +225,106 @@
             <ul id="e-sugerencias" class="sugerencias" hidden></ul>
           </div>
           <table class="tabla" id="e-tabla">
-            <thead><tr><th>Producto</th><th class="num">Stock actual</th><th class="num">Cantidad</th><th class="num">Costo unit.</th><th></th></tr></thead>
+            <thead><tr><th>Producto</th><th class="num">Stock actual</th><th class="num">Cantidad</th><th class="num">Costo unit.</th><th>Vence</th><th></th></tr></thead>
             <tbody></tbody>
           </table>
           <div class="pie-acciones"><button id="e-guardar" class="primario">Guardar entrada</button></div>
         </div>
+      </div>
+
+      <!-- Traslados -->
+      <div class="sub" id="sub-traslado">
         <div class="tarjeta">
-          <h2>Ajuste por inventario</h2>
-          <p class="ayuda">Cuando cuenta los productos en el estante. Deja el stock en lo que contó.</p>
+          <h2>Traslado entre bodegas</h2>
+          <p class="ayuda">Mueve mercadería de una bodega a otra. Queda registrado en los movimientos de cada producto.</p>
+          <div class="fila">
+            <label>Desde <select id="t-origen" class="sel-bodega"></select></label>
+            <label>Hacia <select id="t-destino" class="sel-bodega"></select></label>
+            <label>Nota <input id="t-nota" type="text" placeholder="Opcional"></label>
+          </div>
+          <div class="buscador">
+            <input id="t-buscar" type="text" autocomplete="off" placeholder="Escanee o busque el producto (ej.: 6*código)">
+            <ul id="t-sugerencias" class="sugerencias" hidden></ul>
+          </div>
+          <table class="tabla" id="t-tabla">
+            <thead><tr><th>Producto</th><th class="num">En origen</th><th class="num">Cantidad</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="pie-acciones"><button id="t-guardar" class="primario">Guardar traslado</button></div>
+        </div>
+      </div>
+
+      <!-- Mermas -->
+      <div class="sub" id="sub-merma">
+        <div class="tarjeta angosta">
+          <h2>Registrar merma</h2>
+          <p class="ayuda">Productos vencidos, dañados, perdidos o usados en el local. Se descuentan del stock.</p>
+          <label>Bodega <select id="m-bodega" class="sel-bodega"></select></label>
+          <div class="buscador">
+            <input id="m-buscar" type="text" autocomplete="off" placeholder="Escanee o busque el producto">
+            <ul id="m-sugerencias" class="sugerencias" hidden></ul>
+          </div>
+          <div id="m-detalle" hidden>
+            <p><strong id="m-nombre"></strong><br>Stock en la bodega: <strong id="m-actual"></strong></p>
+            <div class="fila">
+              <label>Cantidad <input id="m-cantidad" type="text" inputmode="decimal"></label>
+              <label>Motivo
+                <select id="m-motivo">
+                  <option value="vencido">Vencido</option>
+                  <option value="dañado">Dañado</option>
+                  <option value="robo o pérdida">Robo o pérdida</option>
+                  <option value="consumo interno">Consumo interno</option>
+                  <option value="otro">Otro</option>
+                </select>
+              </label>
+            </div>
+            <label>Nota <input id="m-nota" type="text" placeholder="Opcional"></label>
+            <div class="pie-acciones"><button id="m-guardar" class="primario">Registrar merma</button></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Ajuste rápido -->
+      <div class="sub" id="sub-ajuste">
+        <div class="tarjeta angosta">
+          <h2>Ajuste rápido</h2>
+          <p class="ayuda">Para corregir un producto. Deja el stock de la bodega en lo que contó.
+            Para contar muchos productos use "Toma de inventario".</p>
+          <label>Bodega <select id="a-bodega" class="sel-bodega"></select></label>
           <div class="buscador">
             <input id="a-buscar" type="text" autocomplete="off" placeholder="Escanee o busque el producto">
             <ul id="a-sugerencias" class="sugerencias" hidden></ul>
           </div>
           <div id="a-detalle" hidden>
-            <p><strong id="a-nombre"></strong><br>Stock en el sistema: <strong id="a-actual"></strong></p>
+            <p><strong id="a-nombre"></strong><br>Stock en la bodega: <strong id="a-actual"></strong></p>
             <div class="fila">
               <label>Cantidad contada <input id="a-contado" type="text" inputmode="decimal"></label>
-              <label>Nota <input id="a-nota" type="text" placeholder="Ej.: inventario de diciembre"></label>
+              <label>Nota <input id="a-nota" type="text" placeholder="Ej.: se encontró en bodega"></label>
             </div>
             <div class="pie-acciones"><button id="a-guardar" class="primario">Guardar ajuste</button></div>
           </div>
-          <h3>Productos con stock bajo o negativo</h3>
-          <div class="tabla-contenedor bajo">
-            <table class="tabla" id="a-bajo">
-              <thead><tr><th>Producto</th><th class="num">Stock</th><th class="num">Mínimo</th></tr></thead>
-              <tbody></tbody>
-            </table>
+        </div>
+      </div>
+
+      <!-- Toma de inventario -->
+      <div class="sub" id="sub-toma">
+        <div id="tm-panel"></div>
+      </div>
+
+      <!-- Bodegas -->
+      <div class="sub" id="sub-bodegas">
+        <div class="tarjeta angosta">
+          <h2>Bodegas y locales</h2>
+          <p class="ayuda">Por ejemplo: Tienda, Bodega trasera, Sucursal centro. Las ventas descuentan de la
+            "bodega de venta" que se elige en Configuración.</p>
+          <table class="tabla" id="b-tabla">
+            <thead><tr><th>Nombre</th><th class="num">Productos con stock</th><th class="num">Valor a costo</th><th>Estado</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="fila separada">
+            <label>Nueva bodega <input id="b-nombre" type="text" placeholder="Nombre"></label>
           </div>
+          <div class="pie-acciones"><button id="b-crear" class="primario">Crear bodega</button></div>
         </div>
       </div>
     </section>
@@ -255,6 +383,9 @@
           <label class="check"><input name="imprimir_sin_preguntar" type="checkbox"> Imprimir sin mostrar la ventana de impresión</label>
           <h2>Respaldos</h2>
           <label>Cantidad de respaldos automáticos a guardar <input name="respaldos_a_guardar" type="number" min="5" max="1000"></label>
+          <h2>Inventario</h2>
+          <label>Bodega de venta (de aquí se descuentan las ventas) <select name="bodega_venta" id="cfg-bodega"></select></label>
+          <label>Avisar los vencimientos con cuántos días de anticipación <input name="dias_aviso_vencimiento" type="number" min="0" max="365"></label>
           <div class="pie-acciones"><button type="submit" class="primario">Guardar configuración</button></div>
         </form>
         <div class="tarjeta">
@@ -290,15 +421,30 @@
       <input type="hidden" name="id">
       <label>Código de barras <input name="codigo" type="text" autocomplete="off"></label>
       <label>Nombre <input name="nombre" type="text" required></label>
-      <label>Categoría <input name="categoria" type="text" list="lista-categorias"></label>
+      <div class="fila">
+        <label>Categoría <input name="categoria" type="text" list="lista-categorias"></label>
+        <label>Variante (talla, color, peso) <input name="variante" type="text" placeholder="Ej.: M azul, 500 g"></label>
+      </div>
       <datalist id="lista-categorias"></datalist>
       <div class="fila">
         <label>Costo <input name="costo" type="text" inputmode="numeric"></label>
         <label>Precio de venta <input name="precio" type="text" inputmode="numeric" required></label>
       </div>
       <div class="fila">
+        <label>Se vende por
+          <select name="unidad">
+            <option value="un">Unidad</option>
+            <option value="kg">Kilo (granel)</option>
+            <option value="lt">Litro (granel)</option>
+            <option value="mt">Metro</option>
+          </select>
+        </label>
         <label id="prod-stock-label">Stock inicial <input name="stock" type="text" inputmode="decimal"></label>
-        <label>Stock mínimo (aviso) <input name="stock_minimo" type="text" inputmode="decimal"></label>
+      </div>
+      <div class="fila">
+        <label>Stock mínimo (aviso y reposición) <input name="stock_minimo" type="text" inputmode="decimal"></label>
+        <label>Stock máximo (hasta dónde reponer) <input name="stock_maximo" type="text" inputmode="decimal"></label>
+        <label>Próximo vencimiento <input name="vence" type="date"></label>
       </div>
       <label class="check"><input name="activo" type="checkbox" checked> Activo (se puede vender)</label>
       <p id="prod-margen" class="ayuda"></p>
@@ -330,6 +476,22 @@
         <button value="guardar" class="primario">Guardar</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Elegir variante o cantidad a granel en la venta -->
+  <dialog id="dlg-elegir">
+    <h2 id="el-titulo"></h2>
+    <div id="el-variantes" class="botones-productos variantes"></div>
+    <form id="el-granel" hidden>
+      <label><span id="el-granel-etiqueta">Cantidad</span>
+        <input id="el-cantidad" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej.: 0,350">
+      </label>
+      <p class="ayuda" id="el-granel-total"></p>
+    </form>
+    <div class="pie-acciones">
+      <button id="el-cancelar" class="secundario">Cancelar</button>
+      <button id="el-aceptar" class="primario" hidden>Agregar</button>
+    </div>
   </dialog>
 
   <!-- Ventana genérica para mostrar detalles -->

@@ -199,3 +199,28 @@ body.rol-cajero [data-rol="admin"] { display: none; }
 .teclado { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .teclado button { padding: 14px 0; font-size: 1.3rem; font-weight: 600; }
 .botones-productos > .vacio { grid-column: 1 / -1; }
+
+/* ---------- inventario (fase 2) ---------- */
+.subpestanas { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 1rem; border-bottom: 1px solid var(--borde); }
+.subpestanas button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; color: var(--suave); padding: 8px 12px; }
+.subpestanas button.activo { color: var(--texto); border-bottom-color: var(--acento); font-weight: 600; }
+.sub { display: none; }
+.sub.activa { display: block; }
+.tarjeta.angosta { max-width: 760px; }
+.separada { margin-top: 1rem; }
+.acciones h2 { margin: 0; }
+.tabla input.fecha { width: 150px; padding: 4px 6px; }
+.alertas-btn { background: var(--aviso); color: #fff; border-color: var(--aviso); padding: 4px 10px; font-size: .85rem; border-radius: 999px; white-space: nowrap; }
+.alertas-btn[hidden] { display: none; }
+.prod-precio small { font-size: .75rem; font-weight: 600; margin-left: 2px; }
+#dlg-elegir { width: 640px; }
+.botones-productos.variantes { max-height: 50vh; margin-bottom: .5rem; }
+.botones-productos.variantes[hidden] { display: none; }
+.tabla tr.reciente td { background: #eaf2ff; }
+
+/* barra superior compacta: caben todas las pestañas en 1280 px */
+.barra { gap: .6rem; padding: 0 .75rem; }
+nav { overflow-x: auto; scrollbar-width: none; }
+nav button { white-space: nowrap; padding: 0 10px; font-size: .9rem; }
+nav button kbd { display: none; }
+.estado, .usuario-actual { font-size: .8rem; }

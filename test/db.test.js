@@ -275,3 +275,101 @@ test('una base de la versión 1.0 se actualiza sin perder datos', async () => {
   assert.strictEqual(dia.ventas[0].cajero, null);
   assert.strictEqual(bd.resumenCaja(1).caja.nombre_apertura, '');
 });
+
+// ---------- inventario y bodegas (fase 2) ----------
+
+test('bodegas: stock por bodega, traslados y venta desde la bodega de venta', async () => {
+  const { bd } = await nueva();
+  const [tienda] = bd.listarBodegas();
+  assert.strictEqual(tienda.nombre, 'Tienda');
+  const bodega = bd.guardarBodega({ nombre: 'Bodega trasera' });
+  const p = bd.guardarProducto({ codigo: '1', nombre: 'Arroz', precio: 1500, costo: 1000, stock: 5 });
+  bd.entradaMercaderia({ referencia: 'F-10', bodega_id: bodega.id, items: [{ producto_id: p.id, cantidad: 20 }] });
+  assert.strictEqual(bd.productoPorId(p.id).stock, 25);
+  assert.strictEqual(bd.stockEnBodega(p.id, tienda.id), 5);
+  assert.strictEqual(bd.stockEnBodega(p.id, bodega.id), 20);
+
+  assert.throws(() => bd.trasladar({ origen_id: bodega.id, destino_id: tienda.id, items: [{ producto_id: p.id, cantidad: 30 }] }), /solo hay 20/);
+  const t = bd.trasladar({ origen_id: bodega.id, destino_id: tienda.id, items: [{ producto_id: p.id, cantidad: 8 }] });
+  assert.strictEqual(bd.stockEnBodega(p.id, tienda.id), 13);
+  assert.strictEqual(bd.stockEnBodega(p.id, bodega.id), 12);
+  assert.strictEqual(bd.productoPorId(p.id).stock, 25, 'un traslado no cambia el total');
+  assert.strictEqual(bd.movimientosProducto(p.id).filter((m) => m.referencia === `T-${t.id}`).length, 2);
+
+  bd.abrirCaja(0);
+  const v = bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 3 }], medio_pago: 'debito' });
+  assert.strictEqual(bd.stockEnBodega(p.id, tienda.id), 10, 'la venta sale de la tienda');
+  assert.strictEqual(bd.stockEnBodega(p.id, bodega.id), 12);
+  assert.strictEqual(bd.productosParaVenta()[0].stock, 10, 'los botones muestran el stock de la tienda');
+  bd.anularVenta(v.id, 'prueba');
+  assert.strictEqual(bd.stockEnBodega(p.id, tienda.id), 13);
+
+  assert.throws(() => bd.guardarBodega({ id: bodega.id, nombre: 'Bodega trasera', activo: false }), /Traslade o ajuste/);
+});
+
+test('una base con stock anterior queda todo en la bodega Tienda', async () => {
+  const { bd, archivo } = await nueva();
+  const p = bd.guardarProducto({ nombre: 'Leche', precio: 1000, stock: 7 });
+  // Simula una base 1.0: sin filas de stock por bodega.
+  bd.db.run('DELETE FROM stock_bodega');
+  bd.cerrar();
+  const bd2 = await BaseDatos.abrir(archivo);
+  assert.strictEqual(bd2.stockEnBodega(p.id, bd2.bodegaVenta().id), 7);
+});
+
+test('variantes, unidad a granel y edición que conserva campos', async () => {
+  const { bd } = await nueva();
+  const m = bd.guardarProducto({ codigo: 'P-M', nombre: 'Polera', variante: 'M azul', categoria: 'Ropa', precio: 9990, stock: 3 });
+  bd.guardarProducto({ codigo: 'P-L', nombre: 'Polera', variante: 'L azul', categoria: 'Ropa', precio: 9990, stock: 2 });
+  const queso = bd.guardarProducto({ nombre: 'Queso laminado', unidad: 'kg', precio: 9000, stock: 2.5, vence: '2026-12-20' });
+  assert.throws(() => bd.guardarProducto({ nombre: 'X', unidad: 'caja', precio: 1 }), /Unidad/);
+  assert.strictEqual(bd.buscarProductos('polera l').length, 1);
+  bd.abrirCaja(0);
+  const v = bd.registrarVenta({ items: [{ producto_id: m.id, cantidad: 1 }, { producto_id: queso.id, cantidad: 0.35 }], medio_pago: 'debito' });
+  assert.strictEqual(v.items[0].nombre, 'Polera M azul');
+  assert.strictEqual(v.items[1].subtotal, 3150);
+  // Editar sin enviar variante, unidad ni vencimiento los conserva (como hace la importación CSV).
+  bd.guardarProducto({ id: queso.id, nombre: 'Queso laminado', precio: 9500 });
+  const q = bd.productoPorId(queso.id);
+  assert.strictEqual(q.unidad, 'kg');
+  assert.strictEqual(q.vence, '2026-12-20');
+});
+
+test('mermas, alertas de vencimiento y sugerido de compra', async () => {
+  const { bd } = await nueva();
+  const { ahora } = require('../src/db');
+  const hoy = ahora().slice(0, 10);
+  const yogur = bd.guardarProducto({ nombre: 'Yogur', precio: 450, costo: 300, stock: 10, stock_minimo: 12, stock_maximo: 40, vence: hoy });
+  bd.guardarProducto({ nombre: 'Fideos', precio: 900, stock: 50, stock_minimo: 10, vence: '2099-01-01' });
+  const sal = bd.guardarProducto({ nombre: 'Sal', precio: 500, stock: 2, stock_minimo: 5 });
+  assert.throws(() => bd.registrarMerma({ producto_id: yogur.id, cantidad: 1, motivo: 'porque sí' }), /Motivo/);
+  bd.registrarMerma({ producto_id: yogur.id, cantidad: 2, motivo: 'vencido', nota: 'lote viejo' });
+  assert.strictEqual(bd.productoPorId(yogur.id).stock, 8);
+  assert.strictEqual(bd.movimientosProducto(yogur.id)[0].tipo, 'merma');
+
+  const a = bd.alertas();
+  assert.deepStrictEqual(a.porVencer.map((p) => p.nombre), ['Yogur']);
+  assert.deepStrictEqual(a.stockBajo.map((p) => p.nombre).sort(), ['Sal', 'Yogur']);
+  const s = bd.sugeridoCompra();
+  assert.strictEqual(s.find((p) => p.id === yogur.id).pedir, 32, 'hasta el máximo');
+  assert.strictEqual(s.find((p) => p.id === sal.id).pedir, 8, 'sin máximo: hasta el doble del mínimo');
+  assert.strictEqual(s.find((p) => p.id === yogur.id).costo_estimado, 9600);
+});
+
+test('toma de inventario: ajusta solo lo contado y guarda las diferencias', async () => {
+  const { bd } = await nueva();
+  const tienda = bd.bodegaVenta();
+  const a = bd.guardarProducto({ nombre: 'Azúcar', categoria: 'Abarrotes', precio: 1200, stock: 10 });
+  const b = bd.guardarProducto({ nombre: 'Harina', categoria: 'Abarrotes', precio: 1100, stock: 6 });
+  bd.guardarProducto({ nombre: 'Bebida', categoria: 'Bebidas', precio: 1500, stock: 4 });
+  const t = bd.iniciarToma({ bodega_id: tienda.id, categoria: 'Abarrotes' });
+  assert.strictEqual(t.items.length, 2);
+  assert.throws(() => bd.iniciarToma({ bodega_id: tienda.id }), /Ya hay una toma/);
+  bd.registrarConteo(t.id, a.id, 8);
+  const cerrada = bd.cerrarToma(t.id);
+  assert.strictEqual(cerrada.estado, 'cerrada');
+  assert.strictEqual(bd.productoPorId(a.id).stock, 8);
+  assert.strictEqual(bd.productoPorId(b.id).stock, 6, 'lo no contado no cambia');
+  assert.strictEqual(cerrada.items.find((i) => i.producto_id === a.id).ajuste, -2);
+  assert.throws(() => bd.registrarConteo(t.id, a.id, 1), /no está abierta/);
+});

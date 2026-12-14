@@ -78,7 +78,13 @@ const DEL_ADMIN = new Set([
   'cajasRecientes',
   'reporteVentasPorDia', 'reporteVentasPorProducto', 'reporteStockBajo', 'reporteInventario',
   'listarUsuarios', 'guardarUsuario',
+  'listarBodegas', 'guardarBodega', 'stockPorBodega', 'bodegaVenta', 'trasladar', 'registrarMerma',
+  'iniciarToma', 'tomasRecientes', 'obtenerToma', 'registrarConteo', 'cerrarToma', 'cancelarToma',
+  'alertas', 'sugeridoCompra',
 ]);
+
+// Operaciones que quedan registradas con el usuario que las hizo (su primer argumento es un objeto).
+const CON_USUARIO = new Set(['entradaMercaderia', 'ajustarStock', 'trasladar', 'registrarMerma', 'iniciarToma']);
 
 function esAdmin() {
   return !!sesion && sesion.rol === 'admin';
@@ -131,6 +137,8 @@ ipcMain.handle('bd', (_e, metodo, args = []) =>
       }
       return sinCosto(bd[metodo](...args));
     }
+    if (CON_USUARIO.has(metodo)) args = [{ ...(args[0] || {}), usuario_id: sesion.id }, ...args.slice(1)];
+    if (metodo === 'cerrarToma') args = [args[0], { usuario_id: sesion.id }];
     return bd[metodo](...args);
   })
 );

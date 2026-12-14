@@ -70,6 +70,43 @@ CREATE TABLE IF NOT EXISTS movimientos (
 );
 CREATE INDEX IF NOT EXISTS idx_mov_producto ON movimientos(producto_id, fecha);
 CREATE INDEX IF NOT EXISTS idx_mov_referencia ON movimientos(referencia);
+CREATE TABLE IF NOT EXISTS bodegas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  activo INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS stock_bodega (
+  producto_id INTEGER NOT NULL REFERENCES productos(id),
+  bodega_id INTEGER NOT NULL REFERENCES bodegas(id),
+  cantidad REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (producto_id, bodega_id)
+);
+CREATE TABLE IF NOT EXISTS traslados (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fecha TEXT NOT NULL,
+  origen_id INTEGER NOT NULL REFERENCES bodegas(id),
+  destino_id INTEGER NOT NULL REFERENCES bodegas(id),
+  nota TEXT DEFAULT '',
+  usuario_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS tomas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  inicio TEXT NOT NULL,
+  cierre TEXT,
+  bodega_id INTEGER NOT NULL REFERENCES bodegas(id),
+  categoria TEXT DEFAULT '',
+  estado TEXT NOT NULL DEFAULT 'abierta',
+  usuario_id INTEGER,
+  nota TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS toma_items (
+  toma_id INTEGER NOT NULL REFERENCES tomas(id),
+  producto_id INTEGER NOT NULL REFERENCES productos(id),
+  teorico REAL NOT NULL,
+  contado REAL,
+  ajuste REAL,
+  PRIMARY KEY (toma_id, producto_id)
+);
 CREATE TABLE IF NOT EXISTS usuarios (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -87,10 +124,25 @@ const COLUMNAS_NUEVAS = [
   ['ventas', 'anulada_por', 'INTEGER REFERENCES usuarios(id)'],
   ['cajas', 'usuario_apertura', 'INTEGER REFERENCES usuarios(id)'],
   ['cajas', 'usuario_cierre', 'INTEGER REFERENCES usuarios(id)'],
+  ['ventas', 'bodega_id', 'INTEGER'],
+  ['productos', 'variante', "TEXT NOT NULL DEFAULT ''"],
+  ['productos', 'unidad', "TEXT NOT NULL DEFAULT 'un'"],
+  ['productos', 'stock_maximo', 'REAL NOT NULL DEFAULT 0'],
+  ['productos', 'vence', 'TEXT'],
+  ['movimientos', 'bodega_id', 'INTEGER'],
+  ['movimientos', 'usuario_id', 'INTEGER'],
 ];
+
+const UNIDADES = ['un', 'kg', 'lt', 'mt'];
+const MOTIVOS_MERMA = ['vencido', 'dañado', 'robo o pérdida', 'consumo interno', 'otro'];
 
 const ROLES = ['admin', 'cajero'];
 const NOMBRE_ROL = { admin: 'Administrador', cajero: 'Cajero' };
+
+// "Polera" + "M azul" -> "Polera M azul"
+function nombreCompleto(p) {
+  return p.variante ? `${p.nombre} ${p.variante}` : p.nombre;
+}
 
 function hashPin(pin, sal) {
   return crypto.scryptSync(String(pin), sal, 32).toString('hex');
@@ -113,6 +165,8 @@ const CONFIG_INICIAL = {
   imprimir_al_vender: '1',
   carpeta_respaldos: '',
   respaldos_a_guardar: '60',
+  bodega_venta: '',
+  dias_aviso_vencimiento: '15',
 };
 
 const MEDIOS_PAGO = ['efectivo', 'debito', 'credito', 'transferencia'];
@@ -229,6 +283,15 @@ class BaseDatos {
       const existe = this.todos(`PRAGMA table_info(${tabla})`).some((c) => c.name === columna);
       if (!existe) this.db.run(`ALTER TABLE ${tabla} ADD COLUMN ${columna} ${tipo}`);
     }
+    // Bodega inicial "Tienda": recibe el stock que había antes de usar bodegas.
+    if (!this.uno('SELECT id FROM bodegas LIMIT 1')) this.db.run("INSERT INTO bodegas (nombre) VALUES ('Tienda')");
+    const principal = this.uno('SELECT MIN(id) AS id FROM bodegas').id;
+    this.db.run(
+      `INSERT INTO stock_bodega (producto_id, bodega_id, cantidad)
+       SELECT id, ?, stock FROM productos
+       WHERE stock <> 0 AND id NOT IN (SELECT producto_id FROM stock_bodega)`,
+      [principal]
+    );
     for (const [clave, valor] of Object.entries(CONFIG_INICIAL)) {
       this.db.run('INSERT OR IGNORE INTO config (clave, valor) VALUES (?, ?)', [clave, valor]);
     }
@@ -308,13 +371,13 @@ class BaseDatos {
     const t = String(texto).trim();
     const filtroActivo = incluirInactivos ? '' : 'AND activo = 1';
     if (!t) {
-      return this.todos(`SELECT * FROM productos WHERE 1=1 ${filtroActivo} ORDER BY nombre LIMIT ?`, [limite]);
+      return this.todos(`SELECT * FROM productos WHERE 1=1 ${filtroActivo} ORDER BY nombre, variante LIMIT ?`, [limite]);
     }
     const like = `%${t.replace(/[%_]/g, (c) => '\\' + c)}%`;
     return this.todos(
       `SELECT * FROM productos
-       WHERE (codigo = ? OR nombre LIKE ? ESCAPE '\\' OR codigo LIKE ? ESCAPE '\\') ${filtroActivo}
-       ORDER BY (codigo = ?) DESC, nombre LIMIT ?`,
+       WHERE (codigo = ? OR (nombre || ' ' || variante) LIKE ? ESCAPE '\\' OR codigo LIKE ? ESCAPE '\\') ${filtroActivo}
+       ORDER BY (codigo = ?) DESC, nombre, variante LIMIT ?`,
       [t, like, like, t, limite]
     );
   }
@@ -335,7 +398,16 @@ class BaseDatos {
     const costo = entero(datos.costo ?? 0, 'Costo');
     if (precio < 0 || costo < 0) throw new Error('El precio y el costo no pueden ser negativos');
     const stockMinimo = numero(datos.stock_minimo ?? 0, 'Stock mínimo');
+    // Al editar, los campos que no se envían conservan su valor (por ejemplo, desde la importación CSV).
+    const actual = datos.id ? this.productoPorId(Number(datos.id)) || {} : {};
+    const dato = (campo, porDefecto) => (datos[campo] !== undefined ? datos[campo] : actual[campo] ?? porDefecto);
+    const stockMaximo = numero(dato('stock_maximo', 0), 'Stock máximo');
     const categoria = String(datos.categoria || '').trim();
+    const variante = String(dato('variante', '') || '').trim();
+    const unidad = dato('unidad', 'un') || 'un';
+    if (!UNIDADES.includes(unidad)) throw new Error('Unidad no válida');
+    const vence = dato('vence', null) ? String(dato('vence', null)) : null;
+    if (vence && !/^\d{4}-\d{2}-\d{2}$/.test(vence)) throw new Error('Fecha de vencimiento no válida');
     const activo = datos.activo === undefined ? 1 : datos.activo ? 1 : 0;
     const id = datos.id ? Number(datos.id) : null;
 
@@ -347,69 +419,326 @@ class BaseDatos {
     return this.transaccion(() => {
       if (id) {
         this.ejecutar(
-          `UPDATE productos SET codigo=?, nombre=?, categoria=?, precio=?, costo=?, stock_minimo=?, activo=? WHERE id=?`,
-          [codigo, nombre, categoria, precio, costo, stockMinimo, activo, id]
+          `UPDATE productos SET codigo=?, nombre=?, categoria=?, precio=?, costo=?, stock_minimo=?, activo=?,
+             variante=?, unidad=?, stock_maximo=?, vence=? WHERE id=?`,
+          [codigo, nombre, categoria, precio, costo, stockMinimo, activo, variante, unidad, stockMaximo, vence, id]
         );
         return this.productoPorId(id);
       }
       const stockInicial = numero(datos.stock ?? 0, 'Stock inicial');
       this.ejecutar(
-        `INSERT INTO productos (codigo, nombre, categoria, precio, costo, stock, stock_minimo, activo, creado)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-        [codigo, nombre, categoria, precio, costo, stockMinimo, activo, ahora()]
+        `INSERT INTO productos (codigo, nombre, categoria, precio, costo, stock, stock_minimo, activo, creado,
+                                variante, unidad, stock_maximo, vence)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+        [codigo, nombre, categoria, precio, costo, stockMinimo, activo, ahora(), variante, unidad, stockMaximo, vence]
       );
       const nuevoId = this.ultimoId();
-      if (stockInicial !== 0) this._mover(nuevoId, 'inicial', stockInicial, '', 'Stock inicial');
+      if (stockInicial !== 0) {
+        this._mover(nuevoId, 'inicial', stockInicial, '', 'Stock inicial', { bodegaId: datos.bodega_id, usuarioId: datos.usuario_id });
+      }
       return this.productoPorId(nuevoId);
     });
   }
 
-  // Cambia el stock y deja el registro en movimientos. Debe llamarse dentro de una transacción.
-  _mover(productoId, tipo, cantidad, referencia = '', nota = '') {
+  // ---------- bodegas ----------
+  bodegaVenta() {
+    const id = Number(this.obtenerConfig().bodega_venta);
+    const b = id ? this.uno('SELECT * FROM bodegas WHERE id = ? AND activo = 1', [id]) : null;
+    return b || this.uno('SELECT * FROM bodegas WHERE activo = 1 ORDER BY id LIMIT 1');
+  }
+
+  _bodega(id) {
+    if (!id) return this.bodegaVenta();
+    const b = this.uno('SELECT * FROM bodegas WHERE id = ?', [Number(id)]);
+    if (!b) throw new Error('Bodega no encontrada');
+    if (!b.activo) throw new Error(`La bodega "${b.nombre}" está desactivada`);
+    return b;
+  }
+
+  listarBodegas({ incluirInactivas = false } = {}) {
+    return this.todos(
+      `SELECT b.*, COALESCE(SUM(CASE WHEN s.cantidad > 0 THEN s.cantidad * p.costo END), 0) AS valor_costo,
+              COUNT(CASE WHEN s.cantidad <> 0 THEN 1 END) AS productos
+       FROM bodegas b LEFT JOIN stock_bodega s ON s.bodega_id = b.id LEFT JOIN productos p ON p.id = s.producto_id
+       ${incluirInactivas ? '' : 'WHERE b.activo = 1'} GROUP BY b.id ORDER BY b.id`
+    );
+  }
+
+  guardarBodega({ id, nombre, activo }) {
+    const n = String(nombre || '').trim();
+    if (!n) throw new Error('La bodega necesita un nombre');
+    const otra = this.uno('SELECT id FROM bodegas WHERE nombre = ? COLLATE NOCASE', [n]);
+    if (otra && otra.id !== Number(id || 0)) throw new Error(`Ya existe la bodega "${n}"`);
+    const act = activo === undefined ? 1 : activo ? 1 : 0;
+    return this.transaccion(() => {
+      if (id) {
+        if (!act) {
+          const conStock = this.uno('SELECT COUNT(*) AS n FROM stock_bodega WHERE bodega_id = ? AND cantidad <> 0', [id]).n;
+          if (conStock) throw new Error('Traslade o ajuste el stock de esta bodega antes de desactivarla');
+          if (this.uno('SELECT COUNT(*) AS n FROM bodegas WHERE activo = 1 AND id <> ?', [id]).n === 0) {
+            throw new Error('Debe quedar al menos una bodega activa');
+          }
+        }
+        this.ejecutar('UPDATE bodegas SET nombre = ?, activo = ? WHERE id = ?', [n, act, id]);
+        return this.uno('SELECT * FROM bodegas WHERE id = ?', [id]);
+      }
+      this.ejecutar('INSERT INTO bodegas (nombre, activo) VALUES (?, ?)', [n, act]);
+      return this.uno('SELECT * FROM bodegas WHERE id = ?', [this.ultimoId()]);
+    });
+  }
+
+  stockEnBodega(productoId, bodegaId) {
+    const f = this.uno('SELECT cantidad FROM stock_bodega WHERE producto_id = ? AND bodega_id = ?', [productoId, bodegaId]);
+    return f ? f.cantidad : 0;
+  }
+
+  stockPorBodega(productoId) {
+    return this.todos(
+      `SELECT b.id AS bodega_id, b.nombre, COALESCE(s.cantidad, 0) AS cantidad
+       FROM bodegas b LEFT JOIN stock_bodega s ON s.bodega_id = b.id AND s.producto_id = ?
+       WHERE b.activo = 1 OR s.cantidad <> 0 ORDER BY b.id`,
+      [productoId]
+    );
+  }
+
+  // Cambia el stock de una bodega (por defecto la de venta), recalcula el total del producto
+  // y deja el registro en movimientos. Debe llamarse dentro de una transacción.
+  _mover(productoId, tipo, cantidad, referencia = '', nota = '', { bodegaId = null, usuarioId = null } = {}) {
     const p = this.uno('SELECT stock FROM productos WHERE id = ?', [productoId]);
     if (!p) throw new Error('Producto no encontrado');
+    const bodega = this._bodega(bodegaId);
+    const enBodega = Math.round((this.stockEnBodega(productoId, bodega.id) + cantidad) * 1000) / 1000;
+    this.ejecutar('INSERT OR REPLACE INTO stock_bodega (producto_id, bodega_id, cantidad) VALUES (?, ?, ?)', [
+      productoId,
+      bodega.id,
+      enBodega,
+    ]);
     const nuevo = Math.round((p.stock + cantidad) * 1000) / 1000;
     this.ejecutar('UPDATE productos SET stock = ? WHERE id = ?', [nuevo, productoId]);
     this.ejecutar(
-      `INSERT INTO movimientos (fecha, producto_id, tipo, cantidad, stock_resultante, referencia, nota)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [ahora(), productoId, tipo, cantidad, nuevo, referencia, nota]
+      `INSERT INTO movimientos (fecha, producto_id, tipo, cantidad, stock_resultante, referencia, nota, bodega_id, usuario_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [ahora(), productoId, tipo, cantidad, nuevo, referencia, nota, bodega.id, usuarioId]
     );
-    return nuevo;
+    return enBodega;
   }
 
-  // Entrada de mercadería: suma stock. Opcionalmente actualiza el costo.
-  entradaMercaderia({ referencia = '', nota = '', items }) {
+  // Entrada de mercadería: suma stock en la bodega elegida. Opcionalmente actualiza el costo.
+  entradaMercaderia({ referencia = '', nota = '', items, bodega_id = null, usuario_id = null }) {
     if (!Array.isArray(items) || items.length === 0) throw new Error('Agregue al menos un producto');
     return this.transaccion(() => {
       for (const it of items) {
         const cantidad = numero(it.cantidad, 'Cantidad');
         if (cantidad <= 0) throw new Error('La cantidad de una entrada debe ser mayor que cero');
-        this._mover(it.producto_id, 'entrada', cantidad, String(referencia).trim(), nota);
+        this._mover(it.producto_id, 'entrada', cantidad, String(referencia).trim(), nota, {
+          bodegaId: bodega_id,
+          usuarioId: usuario_id,
+        });
         if (it.costo !== undefined && it.costo !== '' && it.costo !== null) {
           this.ejecutar('UPDATE productos SET costo = ? WHERE id = ?', [entero(it.costo, 'Costo'), it.producto_id]);
+        }
+        if (it.vence) {
+          // Si llega un lote que vence antes, se guarda esa fecha como la próxima.
+          this.ejecutar('UPDATE productos SET vence = ? WHERE id = ? AND (vence IS NULL OR vence > ?)', [
+            String(it.vence),
+            it.producto_id,
+            String(it.vence),
+          ]);
         }
       }
       return { ok: true, items: items.length };
     });
   }
 
-  // Ajuste por inventario: deja el stock en la cantidad contada.
-  ajustarStock({ producto_id, stock_contado, nota = '' }) {
+  // Deja el stock de una bodega en la cantidad contada. Debe llamarse dentro de una transacción.
+  _ajustarA(productoId, contado, bodegaId, nota, referencia = '', usuarioId = null) {
+    const bodega = this._bodega(bodegaId);
+    const diferencia = Math.round((contado - this.stockEnBodega(productoId, bodega.id)) * 1000) / 1000;
+    if (diferencia !== 0) this._mover(productoId, 'ajuste', diferencia, referencia, nota, { bodegaId: bodega.id, usuarioId });
+    return diferencia;
+  }
+
+  // Ajuste por inventario: deja el stock de la bodega en la cantidad contada.
+  ajustarStock({ producto_id, stock_contado, nota = '', bodega_id = null, usuario_id = null }) {
     const contado = numero(stock_contado, 'Stock contado');
     return this.transaccion(() => {
-      const p = this.productoPorId(producto_id);
-      if (!p) throw new Error('Producto no encontrado');
-      const diferencia = Math.round((contado - p.stock) * 1000) / 1000;
-      if (diferencia === 0) return p;
-      this._mover(producto_id, 'ajuste', diferencia, '', nota || 'Ajuste por inventario');
+      if (!this.productoPorId(producto_id)) throw new Error('Producto no encontrado');
+      this._ajustarA(producto_id, contado, bodega_id, nota || 'Ajuste por inventario', '', usuario_id);
       return this.productoPorId(producto_id);
+    });
+  }
+
+  // Traslado entre bodegas: sale de una y entra en la otra con la misma referencia.
+  trasladar({ origen_id, destino_id, items, nota = '', usuario_id = null }) {
+    const origen = this._bodega(origen_id);
+    const destino = this._bodega(destino_id);
+    if (origen.id === destino.id) throw new Error('El origen y el destino deben ser distintos');
+    if (!Array.isArray(items) || items.length === 0) throw new Error('Agregue al menos un producto');
+    return this.transaccion(() => {
+      this.ejecutar('INSERT INTO traslados (fecha, origen_id, destino_id, nota, usuario_id) VALUES (?, ?, ?, ?, ?)', [
+        ahora(),
+        origen.id,
+        destino.id,
+        String(nota),
+        usuario_id,
+      ]);
+      const id = this.ultimoId();
+      for (const it of items) {
+        const cantidad = numero(it.cantidad, 'Cantidad');
+        if (cantidad <= 0) throw new Error('La cantidad a trasladar debe ser mayor que cero');
+        const p = this.productoPorId(it.producto_id);
+        if (!p) throw new Error('Producto no encontrado');
+        const hay = this.stockEnBodega(p.id, origen.id);
+        if (hay < cantidad) throw new Error(`En ${origen.nombre} solo hay ${hay} de "${p.nombre}"`);
+        const ref = `T-${id}`;
+        this._mover(p.id, 'traslado', -cantidad, ref, `A ${destino.nombre}`, { bodegaId: origen.id, usuarioId: usuario_id });
+        this._mover(p.id, 'traslado', cantidad, ref, `Desde ${origen.nombre}`, { bodegaId: destino.id, usuarioId: usuario_id });
+      }
+      return { id, items: items.length };
+    });
+  }
+
+  // Merma: producto vencido, dañado, perdido o de consumo interno. Descuenta stock.
+  registrarMerma({ producto_id, cantidad, motivo, nota = '', bodega_id = null, usuario_id = null }) {
+    const c = numero(cantidad, 'Cantidad');
+    if (c <= 0) throw new Error('La cantidad debe ser mayor que cero');
+    if (!MOTIVOS_MERMA.includes(motivo)) throw new Error('Motivo de merma no válido');
+    return this.transaccion(() => {
+      if (!this.productoPorId(producto_id)) throw new Error('Producto no encontrado');
+      this._mover(producto_id, 'merma', -c, motivo, nota, { bodegaId: bodega_id, usuarioId: usuario_id });
+      return this.productoPorId(producto_id);
+    });
+  }
+
+  // ---------- toma de inventario ----------
+  // Guarda el stock teórico de cada producto al empezar. Al cerrar, el stock de la bodega queda en lo contado.
+  iniciarToma({ bodega_id, categoria = '', nota = '', usuario_id = null }) {
+    const bodega = this._bodega(bodega_id);
+    if (this.uno("SELECT id FROM tomas WHERE bodega_id = ? AND estado = 'abierta'", [bodega.id])) {
+      throw new Error(`Ya hay una toma de inventario abierta en ${bodega.nombre}`);
+    }
+    const cat = String(categoria || '');
+    return this.transaccion(() => {
+      this.ejecutar('INSERT INTO tomas (inicio, bodega_id, categoria, usuario_id, nota) VALUES (?, ?, ?, ?, ?)', [
+        ahora(),
+        bodega.id,
+        cat,
+        usuario_id,
+        String(nota),
+      ]);
+      const id = this.ultimoId();
+      this.ejecutar(
+        `INSERT INTO toma_items (toma_id, producto_id, teorico)
+         SELECT ?, p.id, COALESCE(s.cantidad, 0) FROM productos p
+         LEFT JOIN stock_bodega s ON s.producto_id = p.id AND s.bodega_id = ?
+         WHERE p.activo = 1 ${cat ? 'AND p.categoria = ?' : ''}`,
+        cat ? [id, bodega.id, cat] : [id, bodega.id]
+      );
+      return this.obtenerToma(id);
+    });
+  }
+
+  tomasRecientes(limite = 20) {
+    return this.todos(
+      `SELECT t.*, b.nombre AS bodega,
+              (SELECT COUNT(*) FROM toma_items i WHERE i.toma_id = t.id) AS total_items,
+              (SELECT COUNT(*) FROM toma_items i WHERE i.toma_id = t.id AND i.contado IS NOT NULL) AS contados
+       FROM tomas t JOIN bodegas b ON b.id = t.bodega_id ORDER BY t.id DESC LIMIT ?`,
+      [limite]
+    );
+  }
+
+  obtenerToma(id) {
+    const toma = this.uno('SELECT t.*, b.nombre AS bodega FROM tomas t JOIN bodegas b ON b.id = t.bodega_id WHERE t.id = ?', [id]);
+    if (!toma) throw new Error('Toma de inventario no encontrada');
+    toma.items = this.todos(
+      `SELECT i.*, p.codigo, p.nombre, p.variante, p.unidad, p.costo, p.categoria
+       FROM toma_items i JOIN productos p ON p.id = i.producto_id
+       WHERE i.toma_id = ? ORDER BY p.categoria, p.nombre, p.variante`,
+      [id]
+    );
+    return toma;
+  }
+
+  // contado = null borra el conteo de ese producto.
+  registrarConteo(tomaId, productoId, contado) {
+    const toma = this.uno('SELECT * FROM tomas WHERE id = ?', [tomaId]);
+    if (!toma || toma.estado !== 'abierta') throw new Error('La toma de inventario no está abierta');
+    const valor = contado === null || contado === '' ? null : numero(contado, 'Cantidad contada');
+    if (valor !== null && valor < 0) throw new Error('La cantidad contada no puede ser negativa');
+    return this.transaccion(() => {
+      const existe = this.uno('SELECT 1 AS x FROM toma_items WHERE toma_id = ? AND producto_id = ?', [tomaId, productoId]);
+      if (existe) {
+        this.ejecutar('UPDATE toma_items SET contado = ? WHERE toma_id = ? AND producto_id = ?', [valor, tomaId, productoId]);
+      } else {
+        // Producto que no estaba en la lista (por ejemplo, de otra categoría o recién creado).
+        const p = this.productoPorId(productoId);
+        if (!p) throw new Error('Producto no encontrado');
+        this.ejecutar('INSERT INTO toma_items (toma_id, producto_id, teorico, contado) VALUES (?, ?, ?, ?)', [
+          tomaId,
+          productoId,
+          this.stockEnBodega(productoId, toma.bodega_id),
+          valor,
+        ]);
+      }
+      return { ok: true };
+    });
+  }
+
+  // Cierra la toma: cada producto contado queda con esa cantidad. Los no contados no cambian.
+  cerrarToma(id, { usuario_id = null } = {}) {
+    const toma = this.uno('SELECT * FROM tomas WHERE id = ?', [id]);
+    if (!toma || toma.estado !== 'abierta') throw new Error('La toma de inventario no está abierta');
+    this.transaccion(() => {
+      for (const it of this.todos('SELECT * FROM toma_items WHERE toma_id = ? AND contado IS NOT NULL', [id])) {
+        const ajuste = this._ajustarA(it.producto_id, it.contado, toma.bodega_id, 'Toma de inventario', `I-${id}`, usuario_id);
+        this.ejecutar('UPDATE toma_items SET ajuste = ? WHERE toma_id = ? AND producto_id = ?', [ajuste, id, it.producto_id]);
+      }
+      this.ejecutar("UPDATE tomas SET estado = 'cerrada', cierre = ? WHERE id = ?", [ahora(), id]);
+    });
+    return this.obtenerToma(id);
+  }
+
+  cancelarToma(id) {
+    const toma = this.uno('SELECT * FROM tomas WHERE id = ?', [id]);
+    if (!toma || toma.estado !== 'abierta') throw new Error('La toma de inventario no está abierta');
+    this.transaccion(() => this.ejecutar("UPDATE tomas SET estado = 'cancelada', cierre = ? WHERE id = ?", [ahora(), id]));
+    return { ok: true };
+  }
+
+  // ---------- alertas y reposición ----------
+  alertas() {
+    const dias = Math.max(0, Number(this.obtenerConfig().dias_aviso_vencimiento) || 0);
+    const hoy = ahora().slice(0, 10);
+    const limite = new Date(`${hoy}T12:00:00`);
+    limite.setDate(limite.getDate() + dias);
+    const hasta = limite.toISOString().slice(0, 10);
+    const porVencer = this.todos(
+      `SELECT * FROM productos WHERE activo = 1 AND vence IS NOT NULL AND vence <> '' AND vence <= ? AND stock > 0
+       ORDER BY vence`,
+      [hasta]
+    ).map((p) => ({ ...p, vencido: p.vence < hoy }));
+    const stockBajo = this.reporteStockBajo();
+    return { stockBajo, porVencer, total: stockBajo.length + porVencer.length, dias };
+  }
+
+  // Lo que conviene pedir: hasta el stock máximo o, si no hay máximo, hasta el doble del mínimo.
+  sugeridoCompra() {
+    return this.todos(
+      `SELECT * FROM productos WHERE activo = 1 AND stock_minimo > 0 AND stock <= stock_minimo
+       ORDER BY categoria, nombre, variante`
+    ).map((p) => {
+      const meta = p.stock_maximo > p.stock_minimo ? p.stock_maximo : p.stock_minimo * 2;
+      const pedir = Math.max(0, Math.ceil((meta - Math.max(p.stock, 0)) * 1000) / 1000);
+      return { ...p, meta, pedir, costo_estimado: Math.round(pedir * p.costo) };
     });
   }
 
   movimientosProducto(productoId, limite = 500) {
     return this.todos(
-      'SELECT * FROM movimientos WHERE producto_id = ? ORDER BY id DESC LIMIT ?',
+      `SELECT m.*, b.nombre AS bodega, u.nombre AS usuario FROM movimientos m
+       LEFT JOIN bodegas b ON b.id = m.bodega_id LEFT JOIN usuarios u ON u.id = m.usuario_id
+       WHERE m.producto_id = ? ORDER BY m.id DESC LIMIT ?`,
       [productoId, limite]
     );
   }
@@ -563,6 +892,7 @@ class BaseDatos {
     if (!MEDIOS_PAGO.includes(medio_pago)) throw new Error('Medio de pago no válido');
     if (!Array.isArray(items) || items.length === 0) throw new Error('La venta no tiene productos');
 
+    const bodega = this.bodegaVenta();
     const lineas = items.map((it) => {
       const p = this.productoPorId(it.producto_id);
       if (!p) throw new Error('Producto no encontrado');
@@ -586,17 +916,18 @@ class BaseDatos {
 
     const ventaId = this.transaccion(() => {
       this.ejecutar(
-        'INSERT INTO ventas (fecha, caja_id, total, medio_pago, pago_con, vuelto, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [ahora(), caja.id, total, medio_pago, pagoCon, vuelto, usuario_id]
+        `INSERT INTO ventas (fecha, caja_id, total, medio_pago, pago_con, vuelto, usuario_id, bodega_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [ahora(), caja.id, total, medio_pago, pagoCon, vuelto, usuario_id, bodega.id]
       );
       const id = this.ultimoId();
       for (const l of lineas) {
         this.ejecutar(
           `INSERT INTO venta_items (venta_id, producto_id, codigo, nombre, cantidad, precio, subtotal)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [id, l.p.id, l.p.codigo, l.p.nombre, l.cantidad, l.precio, l.subtotal]
+          [id, l.p.id, l.p.codigo, nombreCompleto(l.p), l.cantidad, l.precio, l.subtotal]
         );
-        this._mover(l.p.id, 'venta', -l.cantidad, `V-${id}`);
+        this._mover(l.p.id, 'venta', -l.cantidad, `V-${id}`, '', { bodegaId: bodega.id, usuarioId: usuario_id });
       }
       return id;
     });
@@ -624,7 +955,14 @@ class BaseDatos {
         id,
       ]);
       for (const it of venta.items) {
-        if (it.producto_id) this._mover(it.producto_id, 'anulacion', it.cantidad, `V-${id}`, motivo);
+        if (it.producto_id) {
+          // Vuelve a la bodega de donde salió (las ventas antiguas, a la bodega de venta).
+          const b = venta.bodega_id && this.uno('SELECT id FROM bodegas WHERE id = ? AND activo = 1', [venta.bodega_id]);
+          this._mover(it.producto_id, 'anulacion', it.cantidad, `V-${id}`, motivo, {
+            bodegaId: b ? b.id : null,
+            usuarioId,
+          });
+        }
       }
     });
     return this.obtenerVenta(id);
@@ -680,8 +1018,11 @@ class BaseDatos {
   // Productos activos para los botones de la pantalla de venta, ordenados por categoría.
   productosParaVenta() {
     return this.todos(
-      `SELECT id, codigo, nombre, categoria, precio, stock, stock_minimo FROM productos
-       WHERE activo = 1 ORDER BY categoria = '', categoria, nombre`
+      `SELECT p.id, p.codigo, p.nombre, p.variante, p.unidad, p.categoria, p.precio, p.stock_minimo,
+              COALESCE(s.cantidad, 0) AS stock
+       FROM productos p LEFT JOIN stock_bodega s ON s.producto_id = p.id AND s.bodega_id = ?
+       WHERE p.activo = 1 ORDER BY p.categoria = '', p.categoria, p.nombre, p.variante`,
+      [this.bodegaVenta().id]
     );
   }
 
@@ -840,4 +1181,4 @@ class BaseDatos {
   }
 }
 
-module.exports = { BaseDatos, MEDIOS_PAGO, ROLES, NOMBRE_ROL, ahora };
+module.exports = { BaseDatos, MEDIOS_PAGO, ROLES, NOMBRE_ROL, UNIDADES, MOTIVOS_MERMA, ahora };
