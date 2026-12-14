@@ -10,45 +10,102 @@
   <header class="barra">
     <div class="marca">CajaLuz</div>
     <nav id="menu">
-      <button data-vista="vender" class="activo">Vender <kbd>F1</kbd></button>
-      <button data-vista="productos">Productos</button>
-      <button data-vista="stock">Stock</button>
-      <button data-vista="caja">Caja</button>
-      <button data-vista="reportes">Reportes</button>
-      <button data-vista="config">Configuración</button>
+      <button data-vista="vender" data-roles="admin cajero" class="activo">Vender <kbd>F1</kbd></button>
+      <button data-vista="dia" data-roles="admin cajero">Ventas del día</button>
+      <button data-vista="caja" data-roles="admin cajero">Caja y cierre</button>
+      <button data-vista="clientes" data-roles="admin cajero">Clientes</button>
+      <button data-vista="productos" data-roles="admin">Productos</button>
+      <button data-vista="stock" data-roles="admin bodeguero">Stock</button>
+      <button data-vista="compras" data-roles="admin bodeguero">Compras</button>
+      <button data-vista="reportes" data-roles="admin">Reportes</button>
+      <button data-vista="config" data-roles="admin">Configuración</button>
     </nav>
+    <button id="alertas-btn" class="alertas-btn" data-roles="admin bodeguero" hidden title="Ver alertas de stock y vencimiento"></button>
     <div id="estado-caja" class="estado"></div>
+    <div class="usuario-actual">
+      <span id="u-nombre"></span>
+      <button id="u-salir" class="mini" title="Cerrar sesión o cambiar de usuario">Salir</button>
+    </div>
   </header>
+
+  <!-- ============ INGRESO ============ -->
+  <div id="ingreso" class="ingreso">
+    <div class="ingreso-caja">
+      <div class="marca-grande">CajaLuz</div>
+      <form id="ing-primero" hidden>
+        <h2>Bienvenido</h2>
+        <p class="ayuda">Cree el usuario <strong>administrador</strong>. Con él podrá cambiar precios, stock,
+          ver reportes y crear los usuarios de los cajeros.</p>
+        <label>Nombre <input name="nombre" type="text" autocomplete="off" required></label>
+        <div class="fila">
+          <label>PIN (4 a 8 números) <input name="pin" type="password" inputmode="numeric" autocomplete="off" required></label>
+          <label>Repita el PIN <input name="pin2" type="password" inputmode="numeric" autocomplete="off" required></label>
+        </div>
+        <p class="error" id="ing-primero-error"></p>
+        <div class="pie-acciones"><button class="primario">Crear administrador y entrar</button></div>
+      </form>
+      <div id="ing-usuarios" hidden>
+        <h2>¿Quién va a usar la caja?</h2>
+        <div id="ing-lista" class="ing-lista"></div>
+        <form id="ing-pin" hidden>
+          <p>PIN de <strong id="ing-quien"></strong></p>
+          <input id="ing-pin-input" type="password" inputmode="numeric" autocomplete="off" maxlength="8">
+          <div class="teclado" id="ing-teclado">
+            <button type="button">1</button><button type="button">2</button><button type="button">3</button>
+            <button type="button">4</button><button type="button">5</button><button type="button">6</button>
+            <button type="button">7</button><button type="button">8</button><button type="button">9</button>
+            <button type="button" data-tecla="borrar">⌫</button><button type="button">0</button>
+            <button class="primario" data-tecla="entrar">Entrar</button>
+          </div>
+          <p class="error" id="ing-error"></p>
+        </form>
+      </div>
+    </div>
+  </div>
 
   <main>
     <!-- ============ VENDER ============ -->
     <section id="vista-vender" class="vista activa">
       <div class="venta">
-        <div class="venta-izq">
+        <div class="venta-catalogo">
           <div class="buscador">
             <input id="v-buscar" type="text" autocomplete="off"
                    placeholder="Escanee el código o escriba el nombre (ej.: 3*7802820600100 para 3 unidades)">
             <ul id="v-sugerencias" class="sugerencias" hidden></ul>
           </div>
-          <div class="tabla-contenedor">
-            <table class="tabla" id="v-carrito">
-              <thead><tr><th>Producto</th><th class="num">Cant.</th><th class="num">Precio</th><th class="num">Subtotal</th><th></th></tr></thead>
-              <tbody></tbody>
-            </table>
-            <p id="v-vacio" class="vacio">Escanee un producto para empezar la venta.</p>
+          <div id="v-categorias" class="categorias"></div>
+          <div id="v-botones" class="botones-productos"></div>
+        </div>
+        <div class="venta-pedido">
+          <div class="pedido-titulo">
+            <h2>Pedido actual</h2>
+            <span id="v-items" class="sub">0 productos</span>
           </div>
+          <ul id="v-carrito" class="pedido"></ul>
+          <p id="v-vacio" class="vacio">Toque un producto o escanee su código para empezar la venta.</p>
         </div>
         <aside class="venta-der">
           <div class="total-caja">
             <div class="etiqueta">TOTAL</div>
             <div id="v-total" class="total">$0</div>
-            <div id="v-items" class="sub">0 productos</div>
           </div>
+          <div id="v-desglose" class="desglose" hidden></div>
+          <div class="cliente-venta">
+            <span>Cliente: <strong id="v-cliente-nombre">sin cliente</strong></span>
+            <span>
+              <button id="v-cliente-elegir" class="mini">Elegir</button>
+              <button id="v-cliente-quitar" class="mini" hidden title="Quitar cliente">✕</button>
+            </span>
+          </div>
+          <button id="v-descuento" class="mini enlace">Descuento a toda la venta…</button>
           <div class="medios" id="v-medios">
             <button data-medio="efectivo" class="medio activo">Efectivo</button>
             <button data-medio="debito" class="medio">Débito</button>
             <button data-medio="credito" class="medio">Crédito</button>
             <button data-medio="transferencia" class="medio">Transferencia</button>
+            <button data-medio="vale" class="medio">Vale de cambio</button>
+            <button data-medio="cuenta" class="medio">Fiado (cuenta)</button>
+            <button data-medio="mixto" class="medio ancho">Dividir el pago (mixto)</button>
           </div>
           <div id="v-bloque-efectivo">
             <label>Pagó con
@@ -56,6 +113,15 @@
             </label>
             <div class="billetes" id="v-billetes"></div>
             <div class="vuelto">Vuelto: <strong id="v-vuelto">$0</strong></div>
+          </div>
+          <div id="v-bloque-vale" hidden>
+            <label>Código del vale <input id="v-vale" type="text" autocomplete="off" placeholder="VC123456"></label>
+            <p class="ayuda" id="v-vale-saldo"></p>
+          </div>
+          <div id="v-bloque-mixto" hidden>
+            <div id="v-pagos"></div>
+            <button id="v-pago-agregar" class="mini">+ Agregar otro medio</button>
+            <div class="vuelto" id="v-mixto-estado"></div>
           </div>
           <button id="v-cobrar" class="primario grande">Cobrar <kbd>F9</kbd></button>
           <button id="v-cancelar" class="secundario">Cancelar venta <kbd>Esc</kbd></button>
@@ -65,30 +131,138 @@
       </div>
     </section>
 
+    <!-- ============ VENTAS DEL DÍA ============ -->
+    <section id="vista-dia" class="vista">
+      <div class="acciones">
+        <label>Día <input id="d-fecha" type="date"></label>
+        <button id="d-ver" class="secundario">Actualizar</button>
+        <label>Venta N° <input id="d-numero" type="text" inputmode="numeric" class="corto" placeholder="Buscar"></label>
+        <span class="espacio"></span>
+        <button id="d-imprimir" class="secundario">Imprimir resumen del día</button>
+        <button id="d-cierre" class="primario">Ir al cierre de caja</button>
+      </div>
+      <div id="d-resumen" class="resumen"></div>
+      <div class="dos-columnas">
+        <div class="tarjeta">
+          <h2>Ventas</h2>
+          <div class="tabla-contenedor alto">
+            <table class="tabla" id="d-ventas">
+              <thead><tr><th>N°</th><th>Hora</th><th>Cajero</th><th>Medio</th><th class="num">Unid.</th><th class="num">Total</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="tarjeta">
+          <h2>Productos vendidos</h2>
+          <div class="tabla-contenedor alto">
+            <table class="tabla" id="d-productos">
+              <thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Total</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============ PRODUCTOS ============ -->
     <section id="vista-productos" class="vista">
-      <div class="acciones">
-        <input id="p-buscar" type="search" placeholder="Buscar por nombre o código">
-        <label class="check"><input id="p-inactivos" type="checkbox"> Mostrar inactivos</label>
-        <span class="espacio"></span>
-        <button id="p-importar" class="secundario">Importar desde Excel (CSV)</button>
-        <button id="p-nuevo" class="primario">Nuevo producto</button>
+      <div class="subpestanas" id="p-pestanas">
+        <button data-sub="lista" class="activo">Productos</button>
+        <button data-sub="promos">Promociones y ofertas</button>
       </div>
-      <div class="tabla-contenedor">
-        <table class="tabla" id="p-tabla">
-          <thead><tr><th>Código</th><th>Nombre</th><th>Categoría</th><th class="num">Costo</th><th class="num">Precio</th><th class="num">Stock</th><th></th></tr></thead>
-          <tbody></tbody>
-        </table>
+      <div class="sub activa" id="psub-lista">
+        <div class="acciones">
+          <input id="p-buscar" type="search" placeholder="Buscar por nombre o código">
+          <label class="check"><input id="p-inactivos" type="checkbox"> Mostrar inactivos</label>
+          <span class="espacio"></span>
+          <button id="p-importar" class="secundario">Importar desde Excel (CSV)</button>
+          <button id="p-nuevo" class="primario">Nuevo producto</button>
+        </div>
+        <div class="tabla-contenedor">
+          <table class="tabla" id="p-tabla">
+            <thead><tr><th>Código</th><th>Nombre</th><th>Categoría</th><th class="num">Costo</th><th class="num">Precio</th><th class="num">Stock</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="sub" id="psub-promos">
+        <div class="acciones">
+          <p class="ayuda">Las promociones se aplican solas al vender. Si a un producto le corresponden varias, se usa la que da más descuento
+            (no se suman con un descuento manual: se aplica el mayor).</p>
+          <span class="espacio"></span>
+          <label class="check"><input id="pr-inactivas" type="checkbox"> Mostrar inactivas</label>
+          <button id="pr-nueva" class="primario">Nueva promoción</button>
+        </div>
+        <div class="tabla-contenedor">
+          <table class="tabla" id="pr-tabla">
+            <thead><tr><th>Nombre</th><th>Aplica a</th><th>Oferta</th><th>Vigencia</th><th>Estado</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
     <!-- ============ STOCK ============ -->
     <section id="vista-stock" class="vista">
-      <div class="dos-columnas">
+      <div class="subpestanas" id="s-pestanas">
+        <button data-sub="alertas" class="activo">Alertas y reposición</button>
+        <button data-sub="entrada">Entrada de mercadería</button>
+        <button data-sub="traslado">Traslados</button>
+        <button data-sub="merma">Mermas</button>
+        <button data-sub="ajuste">Ajuste rápido</button>
+        <button data-sub="toma">Toma de inventario</button>
+        <button data-sub="bodegas">Bodegas</button>
+      </div>
+
+      <!-- Alertas -->
+      <div class="sub activa" id="sub-alertas">
+        <div class="dos-columnas">
+          <div class="tarjeta">
+            <h2>Por vencer o vencidos</h2>
+            <p class="ayuda" id="al-dias"></p>
+            <div class="tabla-contenedor bajo">
+              <table class="tabla" id="al-vencer">
+                <thead><tr><th>Producto</th><th>Vence</th><th class="num">Stock</th><th></th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="tarjeta">
+            <h2>Stock bajo o negativo</h2>
+            <div class="tabla-contenedor bajo">
+              <table class="tabla" id="a-bajo">
+                <thead><tr><th>Producto</th><th class="num">Stock</th><th class="num">Mínimo</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="tarjeta separada">
+          <div class="acciones">
+            <h2>Sugerido de compra</h2>
+            <span class="espacio"></span>
+            <button id="sg-csv" class="secundario">Guardar para Excel</button>
+            <button id="sg-imprimir" class="secundario">Imprimir</button>
+          </div>
+          <p class="ayuda">Productos en su stock mínimo o bajo él. Se sugiere pedir hasta el stock máximo o,
+            si el producto no tiene máximo, hasta el doble del mínimo.</p>
+          <div class="tabla-contenedor">
+            <table class="tabla" id="sg-tabla">
+              <thead><tr><th>Producto</th><th>Categoría</th><th class="num">Stock</th><th class="num">Mínimo</th><th class="num">Máximo</th><th class="num">Pedir</th><th class="num">Costo estimado</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Entrada -->
+      <div class="sub" id="sub-entrada">
         <div class="tarjeta">
           <h2>Entrada de mercadería</h2>
-          <p class="ayuda">Para lo que llega del proveedor. Suma al stock.</p>
+          <p class="ayuda">Para lo que llega del proveedor. Suma al stock de la bodega elegida.
+            Si el producto vence, escriba la fecha del lote: se avisará antes de que venza.</p>
           <div class="fila">
+            <label>Bodega <select id="e-bodega" class="sel-bodega"></select></label>
             <label>N° de factura o guía <input id="e-ref" type="text"></label>
           </div>
           <div class="buscador">
@@ -96,33 +270,106 @@
             <ul id="e-sugerencias" class="sugerencias" hidden></ul>
           </div>
           <table class="tabla" id="e-tabla">
-            <thead><tr><th>Producto</th><th class="num">Stock actual</th><th class="num">Cantidad</th><th class="num">Costo unit.</th><th></th></tr></thead>
+            <thead><tr><th>Producto</th><th class="num">Stock actual</th><th class="num">Cantidad</th><th class="num">Costo unit.</th><th>Vence</th><th></th></tr></thead>
             <tbody></tbody>
           </table>
           <div class="pie-acciones"><button id="e-guardar" class="primario">Guardar entrada</button></div>
         </div>
+      </div>
+
+      <!-- Traslados -->
+      <div class="sub" id="sub-traslado">
         <div class="tarjeta">
-          <h2>Ajuste por inventario</h2>
-          <p class="ayuda">Cuando cuenta los productos en el estante. Deja el stock en lo que contó.</p>
+          <h2>Traslado entre bodegas</h2>
+          <p class="ayuda">Mueve mercadería de una bodega a otra. Queda registrado en los movimientos de cada producto.</p>
+          <div class="fila">
+            <label>Desde <select id="t-origen" class="sel-bodega"></select></label>
+            <label>Hacia <select id="t-destino" class="sel-bodega"></select></label>
+            <label>Nota <input id="t-nota" type="text" placeholder="Opcional"></label>
+          </div>
+          <div class="buscador">
+            <input id="t-buscar" type="text" autocomplete="off" placeholder="Escanee o busque el producto (ej.: 6*código)">
+            <ul id="t-sugerencias" class="sugerencias" hidden></ul>
+          </div>
+          <table class="tabla" id="t-tabla">
+            <thead><tr><th>Producto</th><th class="num">En origen</th><th class="num">Cantidad</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="pie-acciones"><button id="t-guardar" class="primario">Guardar traslado</button></div>
+        </div>
+      </div>
+
+      <!-- Mermas -->
+      <div class="sub" id="sub-merma">
+        <div class="tarjeta angosta">
+          <h2>Registrar merma</h2>
+          <p class="ayuda">Productos vencidos, dañados, perdidos o usados en el local. Se descuentan del stock.</p>
+          <label>Bodega <select id="m-bodega" class="sel-bodega"></select></label>
+          <div class="buscador">
+            <input id="m-buscar" type="text" autocomplete="off" placeholder="Escanee o busque el producto">
+            <ul id="m-sugerencias" class="sugerencias" hidden></ul>
+          </div>
+          <div id="m-detalle" hidden>
+            <p><strong id="m-nombre"></strong><br>Stock en la bodega: <strong id="m-actual"></strong></p>
+            <div class="fila">
+              <label>Cantidad <input id="m-cantidad" type="text" inputmode="decimal"></label>
+              <label>Motivo
+                <select id="m-motivo">
+                  <option value="vencido">Vencido</option>
+                  <option value="dañado">Dañado</option>
+                  <option value="robo o pérdida">Robo o pérdida</option>
+                  <option value="consumo interno">Consumo interno</option>
+                  <option value="otro">Otro</option>
+                </select>
+              </label>
+            </div>
+            <label>Nota <input id="m-nota" type="text" placeholder="Opcional"></label>
+            <div class="pie-acciones"><button id="m-guardar" class="primario">Registrar merma</button></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Ajuste rápido -->
+      <div class="sub" id="sub-ajuste">
+        <div class="tarjeta angosta">
+          <h2>Ajuste rápido</h2>
+          <p class="ayuda">Para corregir un producto. Deja el stock de la bodega en lo que contó.
+            Para contar muchos productos use "Toma de inventario".</p>
+          <label>Bodega <select id="a-bodega" class="sel-bodega"></select></label>
           <div class="buscador">
             <input id="a-buscar" type="text" autocomplete="off" placeholder="Escanee o busque el producto">
             <ul id="a-sugerencias" class="sugerencias" hidden></ul>
           </div>
           <div id="a-detalle" hidden>
-            <p><strong id="a-nombre"></strong><br>Stock en el sistema: <strong id="a-actual"></strong></p>
+            <p><strong id="a-nombre"></strong><br>Stock en la bodega: <strong id="a-actual"></strong></p>
             <div class="fila">
               <label>Cantidad contada <input id="a-contado" type="text" inputmode="decimal"></label>
-              <label>Nota <input id="a-nota" type="text" placeholder="Ej.: inventario de diciembre"></label>
+              <label>Nota <input id="a-nota" type="text" placeholder="Ej.: se encontró en bodega"></label>
             </div>
             <div class="pie-acciones"><button id="a-guardar" class="primario">Guardar ajuste</button></div>
           </div>
-          <h3>Productos con stock bajo o negativo</h3>
-          <div class="tabla-contenedor bajo">
-            <table class="tabla" id="a-bajo">
-              <thead><tr><th>Producto</th><th class="num">Stock</th><th class="num">Mínimo</th></tr></thead>
-              <tbody></tbody>
-            </table>
+        </div>
+      </div>
+
+      <!-- Toma de inventario -->
+      <div class="sub" id="sub-toma">
+        <div id="tm-panel"></div>
+      </div>
+
+      <!-- Bodegas -->
+      <div class="sub" id="sub-bodegas">
+        <div class="tarjeta angosta">
+          <h2>Bodegas y locales</h2>
+          <p class="ayuda">Por ejemplo: Tienda, Bodega trasera, Sucursal centro. Las ventas descuentan de la
+            "bodega de venta" que se elige en Configuración.</p>
+          <table class="tabla" id="b-tabla">
+            <thead><tr><th>Nombre</th><th class="num">Productos con stock</th><th class="num">Valor a costo</th><th>Estado</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="fila separada">
+            <label>Nueva bodega <input id="b-nombre" type="text" placeholder="Nombre"></label>
           </div>
+          <div class="pie-acciones"><button id="b-crear" class="primario">Crear bodega</button></div>
         </div>
       </div>
     </section>
@@ -131,7 +378,7 @@
     <section id="vista-caja" class="vista">
       <div class="dos-columnas">
         <div class="tarjeta" id="c-panel"></div>
-        <div class="tarjeta">
+        <div class="tarjeta" id="c-anteriores">
           <h2>Cierres anteriores</h2>
           <div class="tabla-contenedor">
             <table class="tabla" id="c-historial">
@@ -143,14 +390,85 @@
       </div>
     </section>
 
+    <!-- ============ CLIENTES ============ -->
+    <section id="vista-clientes" class="vista">
+      <div class="acciones">
+        <input id="cl-buscar" type="search" placeholder="Buscar por nombre, RUT o teléfono">
+        <span class="espacio"></span>
+        <button id="cl-nuevo" class="primario">Nuevo cliente</button>
+      </div>
+      <div class="tabla-contenedor">
+        <table class="tabla" id="cl-tabla">
+          <thead><tr><th>Nombre</th><th>RUT</th><th>Teléfono</th><th class="num">Debe</th><th class="num">Límite de crédito</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============ COMPRAS ============ -->
+    <section id="vista-compras" class="vista">
+      <div class="subpestanas" id="co-pestanas">
+        <button data-sub="ordenes" class="activo">Órdenes de compra</button>
+        <button data-sub="proveedores" data-roles="admin">Proveedores</button>
+      </div>
+      <div class="sub activa" id="cosub-ordenes">
+        <div class="acciones">
+          <select id="oc-estado">
+            <option value="abiertas">Pendientes y parciales</option>
+            <option value="recibida">Recibidas</option>
+            <option value="anulada">Anuladas</option>
+            <option value="">Todas</option>
+          </select>
+          <span class="espacio"></span>
+          <button id="oc-sugerido" class="secundario" data-roles="admin">Crear desde el sugerido de compra</button>
+          <button id="oc-nueva" class="primario" data-roles="admin">Nueva orden</button>
+        </div>
+        <div class="tabla-contenedor">
+          <table class="tabla" id="oc-tabla">
+            <thead><tr><th>N°</th><th>Fecha</th><th>Proveedor</th><th>Bodega</th><th class="num">Productos</th><th class="num">Total</th><th>Estado</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="sub" id="cosub-proveedores">
+        <div class="acciones">
+          <input id="pv-buscar" type="search" placeholder="Buscar proveedor">
+          <span class="espacio"></span>
+          <button id="pv-nuevo" class="primario">Nuevo proveedor</button>
+        </div>
+        <div class="tabla-contenedor">
+          <table class="tabla" id="pv-tabla">
+            <thead><tr><th>Nombre</th><th>RUT</th><th>Contacto</th><th>Teléfono</th><th class="num">Órdenes abiertas</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- ============ REPORTES ============ -->
     <section id="vista-reportes" class="vista">
       <div class="acciones">
         <select id="r-tipo">
-          <option value="dia">Ventas por día</option>
-          <option value="producto">Ventas por producto</option>
-          <option value="bajo">Stock bajo o negativo</option>
-          <option value="inventario">Inventario valorizado</option>
+          <optgroup label="Ventas">
+            <option value="dia">Ventas por día</option>
+            <option value="semana">Ventas por semana</option>
+            <option value="mes">Ventas por mes</option>
+            <option value="cajero">Ventas por cajero</option>
+            <option value="producto">Ventas por producto</option>
+            <option value="ranking">Más y menos vendidos</option>
+            <option value="margen">Margen por categoría</option>
+            <option value="devoluciones">Devoluciones</option>
+          </optgroup>
+          <optgroup label="Inventario">
+            <option value="rotacion">Rotación de inventario</option>
+            <option value="inventario">Inventario valorizado</option>
+            <option value="bodegas">Valorización por bodega</option>
+            <option value="bajo">Stock bajo o negativo</option>
+            <option value="mermas">Mermas</option>
+          </optgroup>
+          <optgroup label="Clientes">
+            <option value="cobrar">Cuentas por cobrar (fiado)</option>
+          </optgroup>
         </select>
         <label class="r-fechas">Desde <input id="r-desde" type="date"></label>
         <label class="r-fechas">Hasta <input id="r-hasta" type="date"></label>
@@ -181,6 +499,17 @@
           <label class="check"><input name="imprimir_sin_preguntar" type="checkbox"> Imprimir sin mostrar la ventana de impresión</label>
           <h2>Respaldos</h2>
           <label>Cantidad de respaldos automáticos a guardar <input name="respaldos_a_guardar" type="number" min="5" max="1000"></label>
+          <label>Respaldo automático mientras el programa está abierto, cada (minutos; 0 = no)
+            <input name="respaldo_cada_minutos" type="number" min="0" max="1440"></label>
+          <label>Carpeta extra para copiar cada respaldo (pendrive, OneDrive o Google Drive)
+            <span class="fila-boton"><input name="carpeta_respaldo_extra" id="cfg-extra" type="text" placeholder="Sin carpeta extra">
+            <button type="button" id="cfg-extra-elegir" class="secundario">Elegir…</button></span></label>
+          <h2>Caja</h2>
+          <label>Descuento máximo que puede dar un cajero sin autorización (%)
+            <input name="descuento_max_cajero" type="number" min="0" max="100"></label>
+          <h2>Inventario</h2>
+          <label>Bodega de venta (de aquí se descuentan las ventas) <select name="bodega_venta" id="cfg-bodega"></select></label>
+          <label>Avisar los vencimientos con cuántos días de anticipación <input name="dias_aviso_vencimiento" type="number" min="0" max="365"></label>
           <div class="pie-acciones"><button type="submit" class="primario">Guardar configuración</button></div>
         </form>
         <div class="tarjeta">
@@ -191,9 +520,21 @@
           <p>Respaldos automáticos en:<br><code id="cfg-respaldos"></code></p>
           <div class="pie-acciones">
             <button id="cfg-abrir" class="secundario">Abrir carpeta de datos</button>
+            <button id="cfg-restaurar" class="secundario">Restaurar un respaldo…</button>
             <button id="cfg-respaldar" class="primario">Respaldar en pendrive…</button>
           </div>
           <p class="ayuda" id="cfg-version"></p>
+        </div>
+        <div class="tarjeta">
+          <h2>Usuarios</h2>
+          <p class="ayuda">El cajero vende, abre y cierra la caja, ve las ventas del día y atiende clientes.
+            El bodeguero maneja stock, bodegas, tomas de inventario y recibe las compras.
+            Precios, reportes, promociones, anulaciones, devoluciones y configuración quedan para el administrador.</p>
+          <table class="tabla" id="u-tabla">
+            <thead><tr><th>Nombre</th><th>Rol</th><th>Estado</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="pie-acciones"><button id="u-nuevo" class="primario">Nuevo usuario</button></div>
         </div>
       </div>
     </section>
@@ -206,15 +547,30 @@
       <input type="hidden" name="id">
       <label>Código de barras <input name="codigo" type="text" autocomplete="off"></label>
       <label>Nombre <input name="nombre" type="text" required></label>
-      <label>Categoría <input name="categoria" type="text" list="lista-categorias"></label>
+      <div class="fila">
+        <label>Categoría <input name="categoria" type="text" list="lista-categorias"></label>
+        <label>Variante (talla, color, peso) <input name="variante" type="text" placeholder="Ej.: M azul, 500 g"></label>
+      </div>
       <datalist id="lista-categorias"></datalist>
       <div class="fila">
         <label>Costo <input name="costo" type="text" inputmode="numeric"></label>
         <label>Precio de venta <input name="precio" type="text" inputmode="numeric" required></label>
       </div>
       <div class="fila">
+        <label>Se vende por
+          <select name="unidad">
+            <option value="un">Unidad</option>
+            <option value="kg">Kilo (granel)</option>
+            <option value="lt">Litro (granel)</option>
+            <option value="mt">Metro</option>
+          </select>
+        </label>
         <label id="prod-stock-label">Stock inicial <input name="stock" type="text" inputmode="decimal"></label>
-        <label>Stock mínimo (aviso) <input name="stock_minimo" type="text" inputmode="decimal"></label>
+      </div>
+      <div class="fila">
+        <label>Stock mínimo (aviso y reposición) <input name="stock_minimo" type="text" inputmode="decimal"></label>
+        <label>Stock máximo (hasta dónde reponer) <input name="stock_maximo" type="text" inputmode="decimal"></label>
+        <label>Próximo vencimiento <input name="vence" type="date"></label>
       </div>
       <label class="check"><input name="activo" type="checkbox" checked> Activo (se puede vender)</label>
       <p id="prod-margen" class="ayuda"></p>
@@ -224,6 +580,45 @@
         <button id="prod-guardar" value="guardar" class="primario">Guardar</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Ventana para crear o editar usuarios -->
+  <dialog id="dlg-usuario">
+    <form method="dialog" id="usu-form">
+      <h2 id="usu-titulo">Usuario</h2>
+      <input type="hidden" name="id">
+      <label>Nombre <input name="nombre" type="text" autocomplete="off" required></label>
+      <label>Rol
+        <select name="rol">
+          <option value="cajero">Cajero</option>
+          <option value="bodeguero">Bodeguero (stock y compras)</option>
+          <option value="admin">Administrador</option>
+        </select>
+      </label>
+      <label><span id="usu-pin-label">PIN (4 a 8 números)</span> <input name="pin" type="password" inputmode="numeric" autocomplete="off"></label>
+      <label class="check"><input name="activo" type="checkbox" checked> Activo (puede ingresar)</label>
+      <p id="usu-error" class="error"></p>
+      <div class="pie-acciones">
+        <button value="cancelar" formnovalidate class="secundario">Cancelar</button>
+        <button value="guardar" class="primario">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Elegir variante o cantidad a granel en la venta -->
+  <dialog id="dlg-elegir">
+    <h2 id="el-titulo"></h2>
+    <div id="el-variantes" class="botones-productos variantes"></div>
+    <form id="el-granel" hidden>
+      <label><span id="el-granel-etiqueta">Cantidad</span>
+        <input id="el-cantidad" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej.: 0,350">
+      </label>
+      <p class="ayuda" id="el-granel-total"></p>
+    </form>
+    <div class="pie-acciones">
+      <button id="el-cancelar" class="secundario">Cancelar</button>
+      <button id="el-aceptar" class="primario" hidden>Agregar</button>
+    </div>
   </dialog>
 
   <!-- Ventana genérica para mostrar detalles -->

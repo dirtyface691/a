@@ -1,16 +1,20 @@
 # CajaLuz: punto de venta
 
 Programa de escritorio para Windows con ventas, stock, cierre de caja y reportes.
-Primera versión (1.0.0), hecha para **probarla en otro computador** antes de usarla en la caja.
+Versión 2.0.0.
 
-## Instalar en el computador de pruebas
+## Instalar
 
-1. Copie `CajaLuz-windows.zip` al computador de pruebas (por ejemplo, con un pendrive).
-2. Haga clic derecho sobre el archivo, elija **Extraer todo…** y extraiga en `C:\CajaLuz`.
-3. Abra la carpeta `C:\CajaLuz\CajaLuz-win32-x64` y haga doble clic en **CajaLuz.exe**.
-4. Si Windows muestra "Windows protegió su PC", haga clic en **Más información → Ejecutar de todas formas**.
+1. Copie `CajaLuz-Instalador-2.0.0.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
+2. Si Windows muestra "Windows protegió su PC", haga clic en **Más información → Ejecutar de todas formas**.
    El aviso sale porque el programa no tiene firma digital comprada.
-5. Para crear un acceso directo: clic derecho en `CajaLuz.exe` → **Mostrar más opciones → Enviar a → Escritorio**.
+3. Siga los pasos (Siguiente → Instalar → Terminar). No pide clave de administrador.
+   Se instala en `%LOCALAPPDATA%\Programs\CajaLuz` y crea accesos directos en el escritorio y en el menú Inicio.
+4. Para actualizar a una versión nueva, cierre CajaLuz y ejecute el instalador nuevo: los datos se mantienen.
+5. Para desinstalar: menú Inicio → CajaLuz → **Desinstalar CajaLuz** (o Configuración de Windows → Aplicaciones).
+   Los datos y respaldos de `Documentos\CajaLuz` no se borran.
+
+También se puede usar sin instalar: extraiga `CajaLuz-windows.zip` y abra `CajaLuz.exe`.
 
 No requiere instalar MySQL, Java ni nada más. Tampoco toca Openbravo.
 
@@ -20,13 +24,26 @@ No requiere instalar MySQL, Java ni nada más. Tampoco toca Openbravo.
 - Los respaldos automáticos se guardan en `Documentos\CajaLuz\Respaldos`:
   al abrir el programa, al cerrarlo, en cada cierre de caja y al importar productos.
   Se guardan los últimos 60 (se puede cambiar en Configuración).
+- Además, mientras el programa está abierto se respalda solo cada 30 minutos (carpeta `Respaldos\Automaticos`,
+  se guardan los últimos 48). En Configuración se puede cambiar el intervalo y elegir una **carpeta extra**
+  (por ejemplo, un disco externo o una carpeta de OneDrive) donde se copia cada respaldo.
 - **Una vez por semana:** Configuración → **Respaldar en pendrive…**.
 
-Para recuperar un respaldo: cierre CajaLuz, copie el respaldo elegido a `Documentos\CajaLuz`
-y cámbiele el nombre a `caja.db`. Antes, guarde el `caja.db` actual con otro nombre por si acaso.
+Para recuperar un respaldo: Configuración → **Restaurar un respaldo…** (solo administrador). Elija el archivo,
+revise la fecha de la última venta que muestra y confirme. Antes de reemplazar, el programa guarda una copia de los
+datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás restaurando esa copia.
 
 ## Primer uso
 
+0. **Administrador:** la primera vez el programa pide crear el usuario administrador, con un PIN de 4 a 8 números.
+   Después, en **Configuración → Usuarios**, cree un usuario **Cajero** para cada persona que atiende.
+   Hay tres roles:
+   - **Cajero:** Vender, Ventas del día, Caja y cierre y Clientes.
+   - **Bodeguero:** Stock y Compras (recibir órdenes). No vende ni cambia precios.
+   - **Administrador:** todo, incluidos productos, precios, promociones, reportes y configuración.
+
+   Anular, devolver o dar un descuento mayor al permitido (10 % por defecto, en Configuración) pide el PIN
+   del administrador si está ingresado un cajero. Tras 5 PIN equivocados seguidos, el ingreso se bloquea 30 segundos.
 1. **Configuración:** escriba el nombre del negocio, RUT y dirección. Elija la impresora
    (la Epson L3250) y guarde.
 2. **Productos:** cree los productos uno a uno con **Nuevo producto** (el lector de código de barras
@@ -38,15 +55,27 @@ y cámbiele el nombre a `caja.db`. Antes, guarde el `caja.db` actual con otro no
 
 | Qué hacer | Dónde | Cómo |
 |---|---|---|
-| Vender | Vender (F1) | Escanee los productos. Para varias unidades escriba `3*` antes del código. Elija el medio de pago y presione **Cobrar** o F9. |
+| Vender | Vender (F1) | Toque los botones de los productos (agrupados por categoría) o escanee el código. Para varias unidades escriba `3*` antes del código. Elija el medio de pago y presione **Cobrar** o F9. |
 | Buscar sin código | Vender | Escriba parte del nombre, elija con las flechas y presione Enter. |
-| Cambiar la cantidad | Vender | Escriba la nueva cantidad en la columna Cant. |
-| Anular una venta | Vender → Últimas ventas → Ver | Escriba el motivo y presione **Anular venta**. El stock vuelve solo. Solo se puede mientras la caja de esa venta sigue abierta. |
+| Cambiar la cantidad | Vender → Pedido actual | Use los botones **+** y **−**, o escriba la cantidad. |
+| Anular una venta | Ventas del día → Ver | Escriba el motivo y presione **Anular venta**. Si está ingresado un cajero, el administrador debe escribir su PIN para autorizar. El stock vuelve solo. Solo se puede mientras la caja de esa venta sigue abierta. |
+| Ver lo vendido hoy | Ventas del día | Totales por medio de pago, cada venta con su cajero y los productos vendidos. Se puede imprimir. El administrador puede elegir otro día. |
+| Cambiar de usuario | Botón **Salir** (arriba a la derecha) | Vuelve a la pantalla de ingreso. |
 | Llegó mercadería | Stock → Entrada de mercadería | Escanee lo que llegó, revise cantidades y costo, y presione **Guardar entrada**. |
 | Contar el estante | Stock → Ajuste por inventario | Escanee el producto, escriba lo que contó y presione Enter. |
 | Ver la historia de un producto | Productos → Movimientos | Muestra cada venta, entrada y ajuste, con el stock que quedó. |
-| Cerrar el día | Caja | Cuente el efectivo, escríbalo y presione **Cerrar caja e imprimir**. Se imprime el cierre y se guarda un respaldo. |
-| Reportes | Reportes | Ventas por día, por producto, stock bajo e inventario valorizado. Se pueden imprimir o **Guardar para Excel**. |
+| Cerrar el día | Caja y cierre | Cuente el efectivo, escríbalo y presione **Cerrar caja e imprimir**. Se imprime el cierre (con quién abrió y cerró, ventas por cajero y productos vendidos) y se guarda un respaldo. |
+| Descuento | Vender | En cada línea (enlace **%** del producto) o a toda la venta (**Descuento**). Las promociones (3×2, % por categoría, precio mayorista) se aplican solas; no se suman con un descuento manual, se usa el mayor. |
+| Pagar con varios medios | Vender → **Mixto** | Reparta el total entre efectivo, débito, crédito, transferencia, vale o cuenta del cliente. |
+| Venta fiada | Vender → Cliente → medio **Cuenta** | Queda en la cuenta corriente del cliente, hasta su límite de crédito. El abono se registra en Clientes → Ver. |
+| Devolución o cambio | Ventas del día → Ver → **Devolución o cambio** | Elija qué productos vuelven, si regresan al stock o son merma, y cómo se devuelve el dinero (efectivo, medio original o **vale** para un cambio). El vale se usa como medio de pago. |
+| Entrada o retiro de dinero | Caja y cierre | Registre ingresos (sencillo) y retiros (pago a un proveedor, gastos). Se descuentan del efectivo esperado. |
+| Varias bodegas | Stock → Bodegas / Traslado | Cada bodega tiene su stock. El traslado deja registro de quién, cuándo y cuánto. Se vende desde la bodega elegida en Configuración. |
+| Productos por kilo o con talla/color | Productos | Unidad **kg/lt/mt** pide la cantidad al vender. La **variante** agrupa los productos en un mismo botón. |
+| Toma de inventario | Stock → Toma de inventario | Inicie la toma, cuente y escanee. Al cerrarla, el stock queda igual a lo contado y se registran las diferencias. |
+| Mermas y vencimientos | Stock → Merma / Alertas | Registre productos dañados o vencidos. El botón ⚠ de arriba avisa stock bajo y productos por vencer. |
+| Comprar a proveedores | Compras | Cree la orden (o desde **Sugerido**, según stock mínimo y máximo), imprímala y al recibir anote lo que llegó: actualiza stock y costo. |
+| Reportes | Reportes | Ventas por día, semana y mes; más y menos vendidos; rotación; margen por categoría; ventas por cajero; mermas; devoluciones; cuentas por cobrar; stock bajo e inventario valorizado. Se pueden imprimir o **Guardar para Excel**. |
 
 ## Importante
 
@@ -55,7 +84,7 @@ y cámbiele el nombre a `caja.db`. Antes, guarde el `caja.db` actual con otro no
 - El programa **avisa** cuando un producto queda con stock negativo, pero deja vender igual,
   para no detener la atención. Esos productos aparecen en Stock y en el reporte de stock bajo.
 - Solo se puede abrir **una ventana** del programa. Si se hace doble clic otra vez, se muestra la que ya está abierta.
-- No tiene usuarios ni contraseñas en esta versión.
+- Todavía no hay boleta ni factura electrónica del SII. Se decidirá más adelante con qué proveedor conectarla.
 
 ## Qué probar en el computador de pruebas
 
@@ -74,6 +103,10 @@ Anote todo lo que falte o moleste. Con eso se prepara la versión siguiente.
 
 - Código: `src/db.js` (base de datos y reglas), `src/main.js` (ventana, impresión y respaldos),
   `src/ui/` (pantallas).
-- Probar: `npm install` y luego `npm test` (10 pruebas de las reglas del negocio).
+- Requiere Node.js 22.12 o más nuevo (lo pide @electron/packager). Usa Electron 45 (soporte hasta abril de 2027);
+  revisar en https://releases.electronjs.org/schedule y actualizar antes de que pierda soporte.
+- Probar: `npm install` y luego `npm test` (30 pruebas de las reglas del negocio).
 - Ejecutar en desarrollo: `npm start`. Para usar datos de prueba aparte: variable `CAJALUZ_DATOS=C:\carpeta`.
 - Generar la versión para Windows: `npm run build:win` (queda en `dist/`).
+- Generar el instalador: `npm run build:instalador` (necesita NSIS: `apt install nsis` en Linux o el instalador de
+  nsis.sourceforge.io en Windows). Queda en `dist/CajaLuz-Instalador-<versión>.exe`. Ícono en `recursos/`.

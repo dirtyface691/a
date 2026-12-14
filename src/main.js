@@ -11,6 +11,8 @@ app.commandLine.appendSwitch('lang', 'es-CL');
 
 let ventana = null;
 let bd = null;
+// Usuario que ingresó con su PIN. Los permisos se revisan aquí, no en la pantalla.
+let sesion = null;
 
 // Solo una ventana del programa a la vez: si ya está abierto, se trae al frente.
 const tieneElBloqueo = app.requestSingleInstanceLock();
@@ -41,36 +43,126 @@ function marcaDeTiempo() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+function borrarAntiguos(carpeta, guardar) {
+  const lista = fs
+    .readdirSync(carpeta)
+    .filter((f) => /^CajaLuz_.*\.db$/.test(f))
+    .sort();
+  for (const viejo of lista.slice(0, Math.max(0, lista.length - guardar))) {
+    fs.unlinkSync(path.join(carpeta, viejo));
+  }
+}
+
 // Copia la base de datos a la carpeta de respaldos y borra los más antiguos.
+// Si hay una carpeta extra (pendrive, OneDrive, Google Drive), también deja una copia ahí.
 function respaldar(motivo, destino) {
   if (!bd) return null;
   bd.guardar();
-  const carpeta = destino || carpetaRespaldos();
+  const cfg = bd.obtenerConfig();
+  const guardar = Math.max(5, Number(cfg.respaldos_a_guardar) || 60);
+  const nombre = `CajaLuz_${marcaDeTiempo()}_${motivo}.db`;
+  if (destino) {
+    fs.mkdirSync(destino, { recursive: true });
+    const archivo = path.join(destino, nombre);
+    fs.copyFileSync(bd.archivo, archivo);
+    return archivo;
+  }
+  // Los respaldos periódicos van aparte para no desplazar a los de apertura y cierre.
+  const carpeta = motivo === 'auto' ? path.join(carpetaRespaldos(), 'Automaticos') : carpetaRespaldos();
   fs.mkdirSync(carpeta, { recursive: true });
-  const archivo = path.join(carpeta, `CajaLuz_${marcaDeTiempo()}_${motivo}.db`);
+  const archivo = path.join(carpeta, nombre);
   fs.copyFileSync(bd.archivo, archivo);
-  if (!destino) {
-    const guardar = Math.max(5, Number(bd.obtenerConfig().respaldos_a_guardar) || 60);
-    const lista = fs
-      .readdirSync(carpeta)
-      .filter((f) => /^CajaLuz_.*\.db$/.test(f))
-      .sort();
-    for (const viejo of lista.slice(0, Math.max(0, lista.length - guardar))) {
-      fs.unlinkSync(path.join(carpeta, viejo));
+  borrarAntiguos(carpeta, motivo === 'auto' ? 48 : guardar);
+  if (cfg.carpeta_respaldo_extra && motivo !== 'auto') {
+    try {
+      fs.mkdirSync(cfg.carpeta_respaldo_extra, { recursive: true });
+      fs.copyFileSync(bd.archivo, path.join(cfg.carpeta_respaldo_extra, nombre));
+      borrarAntiguos(cfg.carpeta_respaldo_extra, guardar);
+    } catch (e) {
+      console.error('No se pudo copiar a la carpeta extra de respaldos:', e.message);
     }
   }
   return archivo;
 }
 
-// Funciones de la base de datos que la pantalla puede usar.
-const PERMITIDAS = new Set([
-  'obtenerConfig', 'guardarConfig',
-  'buscarProductos', 'productoPorCodigo', 'productoPorId', 'guardarProducto', 'categorias',
-  'entradaMercaderia', 'ajustarStock', 'movimientosProducto',
-  'cajaAbierta', 'abrirCaja', 'resumenCaja', 'cajasRecientes', 'ventasDeCaja',
-  'registrarVenta', 'obtenerVenta', 'anularVenta',
-  'reporteVentasPorDia', 'reporteVentasPorProducto', 'reporteStockBajo', 'reporteInventario',
+// Respaldo automático cada cierto tiempo mientras el programa está abierto.
+let ultimoAuto = Date.now();
+setInterval(() => {
+  if (!bd) return;
+  const minutos = Number(bd.obtenerConfig().respaldo_cada_minutos) || 0;
+  if (minutos <= 0 || Date.now() - ultimoAuto < minutos * 60000) return;
+  ultimoAuto = Date.now();
+  try {
+    respaldar('auto');
+  } catch (e) {
+    console.error('Respaldo automático:', e.message);
+  }
+}, 60000);
+
+// Funciones de la base de datos que la pantalla puede usar, según el rol.
+// Cajero: vende, abre y cierra la caja, ve lo vendido hoy, atiende clientes.
+// Bodeguero: stock, bodegas, tomas de inventario y recepción de compras.
+// Administrador: todo.
+const LECTURA_PRODUCTOS = ['obtenerConfig', 'buscarProductos', 'productoPorCodigo', 'productoPorId', 'categorias'];
+const DEL_CAJERO = new Set([
+  ...LECTURA_PRODUCTOS, 'productosParaVenta', 'calcularVenta',
+  'cajaAbierta', 'resumenCaja', 'ventasDeCaja', 'obtenerVenta', 'ventasDelDia', 'buscarVentas', 'obtenerDevolucion',
+  'movimientoCaja', 'consultarVale',
+  'listarClientes', 'fichaCliente', 'guardarCliente', 'registrarAbono',
 ]);
+const DEL_BODEGUERO = new Set([
+  ...LECTURA_PRODUCTOS, 'movimientosProducto',
+  'listarBodegas', 'stockPorBodega', 'bodegaVenta', 'entradaMercaderia', 'ajustarStock', 'trasladar', 'registrarMerma',
+  'iniciarToma', 'tomasRecientes', 'obtenerToma', 'registrarConteo', 'cerrarToma', 'cancelarToma',
+  'alertas', 'sugeridoCompra', 'reporteStockBajo',
+  'listarProveedores', 'listarOrdenes', 'obtenerOrden', 'recibirOrden',
+]);
+const DEL_ADMIN = new Set([
+  ...DEL_CAJERO, ...DEL_BODEGUERO,
+  'guardarConfig', 'guardarProducto', 'cajasRecientes',
+  'reporteVentasPorDia', 'reporteVentasPorProducto', 'reporteInventario', 'reporteVentasPorPeriodo', 'reporteRanking',
+  'reporteMargenCategoria', 'reporteRotacion', 'reporteVentasPorCajero', 'reporteMermas', 'reporteDevoluciones',
+  'cuentasPorCobrar',
+  'listarUsuarios', 'guardarUsuario', 'guardarBodega',
+  'listarPromociones', 'guardarPromocion',
+  'guardarProveedor', 'fichaProveedor', 'crearOrden', 'cerrarOrden', 'sugeridoPorProveedor',
+]);
+const PERMISOS = { admin: DEL_ADMIN, cajero: DEL_CAJERO, bodeguero: DEL_BODEGUERO };
+
+// Operaciones que quedan registradas con el usuario que las hizo (su primer argumento es un objeto).
+const CON_USUARIO = new Set([
+  'entradaMercaderia', 'ajustarStock', 'trasladar', 'registrarMerma', 'iniciarToma',
+  'movimientoCaja', 'registrarAbono', 'crearOrden', 'recibirOrden',
+]);
+
+function exigirRol(...roles) {
+  exigirSesion();
+  if (!roles.includes(sesion.rol)) throw new Error('Su usuario no tiene permiso para esto');
+}
+
+function esAdmin() {
+  return !!sesion && sesion.rol === 'admin';
+}
+
+function exigirSesion() {
+  if (!sesion) throw new Error('Debe ingresar con su usuario');
+}
+
+// El cajero no ve los costos de los productos.
+function sinCosto(valor) {
+  if (Array.isArray(valor)) return valor.map(sinCosto);
+  if (valor && typeof valor === 'object' && 'costo' in valor) {
+    const { costo, ...resto } = valor;
+    return resto;
+  }
+  return valor;
+}
+
+function hoy() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 
 function responder(fn) {
   try {
@@ -80,14 +172,149 @@ function responder(fn) {
   }
 }
 
-ipcMain.handle('bd', (_e, metodo, args = []) => {
-  if (!PERMITIDAS.has(metodo)) return { ok: false, error: `Operación no permitida: ${metodo}` };
-  return responder(() => bd[metodo](...args));
+ipcMain.handle('bd', (_e, metodo, args = []) =>
+  responder(() => {
+    exigirSesion();
+    if (!PERMISOS[sesion.rol] || !PERMISOS[sesion.rol].has(metodo)) throw new Error('Su usuario no tiene permiso para esto');
+    if (CON_USUARIO.has(metodo)) args = [{ ...(args[0] || {}), usuario_id: sesion.id }, ...args.slice(1)];
+    if (metodo === 'cerrarToma') args = [args[0], { usuario_id: sesion.id }];
+    if (esAdmin()) return bd[metodo](...args);
+    if (sesion.rol === 'cajero') {
+      // El cajero solo ve el día de hoy y la caja abierta, y solo crea clientes sin crédito.
+      if (metodo === 'ventasDelDia') args = [hoy()];
+      if (metodo === 'resumenCaja' || metodo === 'ventasDeCaja') {
+        const abierta = bd.cajaAbierta();
+        if (!abierta || Number(args[0]) !== abierta.id) throw new Error('Solo el administrador puede ver cajas anteriores');
+      }
+      if (metodo === 'guardarCliente') {
+        if (args[0] && args[0].id) throw new Error('Solo el administrador puede modificar clientes');
+        args = [{ ...args[0], limite_credito: 0 }];
+      }
+      return sinCosto(bd[metodo](...args));
+    }
+    return bd[metodo](...args);
+  })
+);
+
+// ---------- ingreso de usuarios ----------
+// Tras 5 PIN incorrectos seguidos se bloquea el ingreso por 30 segundos.
+const intentos = { fallidos: 0, bloqueadoHasta: 0 };
+
+function revisarBloqueo() {
+  const espera = intentos.bloqueadoHasta - Date.now();
+  if (espera > 0) throw new Error(`Demasiados intentos. Espere ${Math.ceil(espera / 1000)} segundos.`);
+}
+
+function registrarIntento(exito) {
+  if (exito) {
+    intentos.fallidos = 0;
+    return;
+  }
+  intentos.fallidos++;
+  if (intentos.fallidos >= 5) {
+    intentos.fallidos = 0;
+    intentos.bloqueadoHasta = Date.now() + 30000;
+  }
+}
+
+function conPin(fn) {
+  revisarBloqueo();
+  try {
+    const r = fn();
+    registrarIntento(!!r);
+    return r;
+  } catch (e) {
+    registrarIntento(false);
+    throw e;
+  }
+}
+
+ipcMain.handle('sesion', () =>
+  responder(() => ({ usuario: sesion, hayUsuarios: bd.hayUsuarios() }))
+);
+
+ipcMain.handle('usuariosIngreso', () =>
+  responder(() => bd.listarUsuarios().map(({ id, nombre, rol }) => ({ id, nombre, rol })))
+);
+
+ipcMain.handle('ingresar', (_e, usuarioId, pin) =>
+  responder(() => {
+    sesion = conPin(() => bd.verificarPin(usuarioId, pin));
+    return sesion;
+  })
+);
+
+ipcMain.handle('crearPrimerAdmin', (_e, datos) =>
+  responder(() => {
+    const u = bd.crearPrimerAdmin(datos);
+    sesion = { id: u.id, nombre: u.nombre, rol: u.rol };
+    return sesion;
+  })
+);
+
+ipcMain.handle('salir', () => {
+  sesion = null;
+  return { ok: true };
 });
+
+// ---------- caja y ventas: quedan registradas con el usuario ----------
+ipcMain.handle('abrirCaja', (_e, monto) =>
+  responder(() => {
+    exigirRol('admin', 'cajero');
+    return bd.abrirCaja(monto, sesion.id);
+  })
+);
+
+// Si un cajero da más descuento que el permitido, o hace una devolución o anulación,
+// un administrador debe escribir su PIN en ese momento.
+function autorizacion(pinAdmin, obligatoria) {
+  if (esAdmin()) return sesion;
+  if (!obligatoria && !pinAdmin) return null;
+  const a = conPin(() => bd.administradorConPin(pinAdmin));
+  if (!a) throw new Error('PIN de administrador incorrecto');
+  return a;
+}
+
+ipcMain.handle('vender', (_e, datos, pinAdmin) =>
+  responder(() => {
+    exigirRol('admin', 'cajero');
+    const items = (datos.items || []).map((it) => {
+      // Solo el administrador puede vender a un precio distinto al de la lista.
+      const { precio, ...resto } = it;
+      return esAdmin() && precio !== undefined ? { ...resto, precio } : resto;
+    });
+    const autoriza = autorizacion(pinAdmin, false);
+    const tope = Number(bd.obtenerConfig().descuento_max_cajero);
+    const v = bd.registrarVenta({
+      ...datos,
+      items,
+      usuario_id: sesion.id,
+      max_descuento_pct: autoriza ? null : Number.isFinite(tope) ? tope : 0,
+      autoriza_id: autoriza && !esAdmin() ? autoriza.id : null,
+    });
+    return esAdmin() ? v : sinCosto(v);
+  })
+);
+
+ipcMain.handle('anularVenta', (_e, id, motivo, pinAdmin) =>
+  responder(() => {
+    exigirRol('admin', 'cajero');
+    return bd.anularVenta(id, motivo, autorizacion(pinAdmin, true).id);
+  })
+);
+
+ipcMain.handle('devolver', (_e, datos, pinAdmin) =>
+  responder(() => {
+    exigirRol('admin', 'cajero');
+    const autoriza = autorizacion(pinAdmin, true);
+    return bd.devolver({ ...datos, usuario_id: sesion.id, autoriza_id: autoriza.id });
+  })
+);
 
 ipcMain.handle('cerrarCaja', (_e, datos) =>
   responder(() => {
-    const resumen = bd.cerrarCaja(datos);
+    exigirRol('admin', 'cajero');
+    const resumen = bd.cerrarCaja({ ...datos, usuario_id: sesion.id });
     let respaldo = null;
     try {
       respaldo = respaldar('cierre');
@@ -99,6 +326,7 @@ ipcMain.handle('cerrarCaja', (_e, datos) =>
 );
 
 ipcMain.handle('respaldarAhora', async () => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
   const r = await dialog.showOpenDialog(ventana, {
     title: 'Elija dónde guardar el respaldo (por ejemplo, el pendrive)',
     properties: ['openDirectory', 'createDirectory'],
@@ -107,7 +335,82 @@ ipcMain.handle('respaldarAhora', async () => {
   return responder(() => respaldar('manual', r.filePaths[0]));
 });
 
-ipcMain.handle('abrirCarpetaDatos', () => shell.openPath(carpetaDatos()));
+// Restaurar un respaldo: reemplaza los datos actuales por los del respaldo elegido.
+// Antes guarda una copia de los datos actuales, para poder volver atrás.
+ipcMain.handle('restaurarRespaldo', async () => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
+  const r = await dialog.showOpenDialog(ventana, {
+    title: 'Elija el respaldo que quiere recuperar',
+    defaultPath: carpetaRespaldos(),
+    filters: [{ name: 'Respaldos de CajaLuz', extensions: ['db'] }],
+    properties: ['openFile'],
+  });
+  if (r.canceled || !r.filePaths[0]) return { ok: false, error: 'cancelado' };
+  const elegido = r.filePaths[0];
+  if (path.resolve(elegido) === path.resolve(bd.archivo)) {
+    return { ok: false, error: 'Ese es el archivo de datos actual. Elija un respaldo.' };
+  }
+  let info;
+  try {
+    info = await BaseDatos.revisarRespaldo(elegido);
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+  const fecha = info.ultimaVenta ? info.ultimaVenta.replace('T', ' ').slice(0, 16) : 'sin ventas';
+  const cajaAbierta = bd.cajaAbierta();
+  const c = await dialog.showMessageBox(ventana, {
+    type: 'warning',
+    buttons: ['Cancelar', 'Restaurar este respaldo'],
+    defaultId: 0,
+    cancelId: 0,
+    title: 'Restaurar respaldo',
+    message: `¿Reemplazar los datos actuales por este respaldo?`,
+    detail:
+      `${path.basename(elegido)}\n${info.productos} productos · ${info.ventas} ventas · última venta: ${fecha}\n\n` +
+      'Todo lo registrado después de ese respaldo dejará de verse. Antes de restaurar se guarda una copia ' +
+      'de los datos actuales en la carpeta de respaldos, por si necesita volver atrás.' +
+      (cajaAbierta ? '\n\nOjo: hay una caja abierta en este momento.' : ''),
+  });
+  if (c.response !== 1) return { ok: false, error: 'cancelado' };
+  let copia;
+  try {
+    copia = respaldar('antes-de-restaurar');
+  } catch (e) {
+    return { ok: false, error: `No se pudo respaldar los datos actuales, no se restauró nada: ${e.message}` };
+  }
+  const archivo = bd.archivo;
+  bd.cerrar();
+  bd = null;
+  let resultado = { ok: true, valor: copia };
+  try {
+    fs.copyFileSync(elegido, archivo + '.restaurar');
+    fs.renameSync(archivo + '.restaurar', archivo);
+  } catch (e) {
+    resultado = { ok: false, error: `No se pudo restaurar: ${e.message}. Siguen los datos de antes.` };
+  }
+  try {
+    bd = await BaseDatos.abrir(archivo);
+  } catch (e) {
+    // El respaldo no abrió: se vuelve a la copia de los datos que había.
+    fs.copyFileSync(copia, archivo);
+    bd = await BaseDatos.abrir(archivo);
+    resultado = { ok: false, error: `El respaldo no se pudo abrir (${e.message}). Siguen los datos de antes.` };
+  }
+  sesion = null;
+  return resultado;
+});
+
+ipcMain.handle('elegirCarpeta', async () => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
+  const r = await dialog.showOpenDialog(ventana, {
+    title: 'Elija la carpeta extra para los respaldos',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths[0]) return { ok: false, error: 'cancelado' };
+  return { ok: true, valor: r.filePaths[0] };
+});
+
+ipcMain.handle('abrirCarpetaDatos', () => (esAdmin() ? shell.openPath(carpetaDatos()) : ''));
 
 ipcMain.handle('info', () => ({
   version: app.getVersion(),
@@ -116,6 +419,7 @@ ipcMain.handle('info', () => ({
 }));
 
 ipcMain.handle('impresoras', async () => {
+  if (!esAdmin()) return [];
   try {
     const lista = await ventana.webContents.getPrintersAsync();
     return lista.map((p) => ({ nombre: p.name, predeterminada: !!p.isDefault }));
@@ -126,6 +430,7 @@ ipcMain.handle('impresoras', async () => {
 
 // Imprime un documento HTML (comprobante o cierre) en una ventana oculta.
 ipcMain.handle('imprimir', async (_e, html) => {
+  if (!sesion) return { ok: false, error: 'Debe ingresar con su usuario' };
   const cfg = bd.obtenerConfig();
   const oculta = new BrowserWindow({ show: false, webPreferences: { javascript: false } });
   try {
@@ -143,6 +448,7 @@ ipcMain.handle('imprimir', async (_e, html) => {
 });
 
 ipcMain.handle('exportarCSV', async (_e, nombre, texto) => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
   const r = await dialog.showSaveDialog(ventana, {
     title: 'Guardar reporte',
     defaultPath: path.join(app.getPath('documents'), nombre),
@@ -157,6 +463,7 @@ ipcMain.handle('exportarCSV', async (_e, nombre, texto) => {
 });
 
 ipcMain.handle('importarCSV', async () => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
   const r = await dialog.showOpenDialog(ventana, {
     title: 'Elija el archivo de productos',
     filters: [{ name: 'CSV', extensions: ['csv', 'txt'] }],
