@@ -257,6 +257,9 @@ ipcMain.handle('bd', (_e, metodo, args = []) =>
     exigirSesion();
     if (!PERMISOS[sesion.rol] || !PERMISOS[sesion.rol].has(metodo)) throw new Error('Su usuario no tiene permiso para esto');
     if (metodo === 'guardarConfig' && args[0] && 'smtp_clave_cifrada' in args[0]) throw new Error('La clave del correo se guarda con su propio botón');
+    if (metodo === 'guardarConfig' && args[0] && args[0].whatsapp_resumen) {
+      args = [{ ...args[0], whatsapp_resumen: numeroWhatsApp(args[0].whatsapp_resumen) }, ...args.slice(1)];
+    }
     if (metodo === 'obtenerConfig' || metodo === 'guardarConfig') return sinSecretos(bd[metodo](...args));
     if (CON_USUARIO.has(metodo)) args = [{ ...(args[0] || {}), usuario_id: sesion.id }, ...args.slice(1)];
     if (metodo === 'cerrarToma') args = [args[0], { usuario_id: sesion.id }];
@@ -409,31 +412,82 @@ function claveCorreo() {
   return safeStorage.decryptString(Buffer.from(c, 'base64'));
 }
 
+// Servidor y puerto: si el servidor se dejó en blanco, se deduce del correo que envía (Gmail, Outlook, Yahoo).
+const SERVIDORES_CONOCIDOS = [
+  [/@(gmail|googlemail)\.com$/i, 'smtp.gmail.com', 465],
+  [/@(outlook|hotmail|live)\.[a-z.]+$/i, 'smtp-mail.outlook.com', 587],
+  [/@yahoo\.[a-z.]+$/i, 'smtp.mail.yahoo.com', 465],
+];
+function datosServidor(cfg) {
+  const usuario = String(cfg.smtp_usuario || '').trim();
+  let host = String(cfg.smtp_servidor || '').trim();
+  let puerto = Number(cfg.smtp_puerto) || 0;
+  if (!host) {
+    const conocido = SERVIDORES_CONOCIDOS.find(([re]) => re.test(usuario));
+    if (!conocido) throw new Error('Falta el servidor de correo (SMTP) en Configuración');
+    host = conocido[1];
+    puerto = conocido[2];
+  }
+  return { host, puerto: puerto || 465, usuario };
+}
+
+// Traduce los errores del correo a algo que se pueda corregir.
+function explicarErrorCorreo(e) {
+  const m = String((e && e.message) || e);
+  const code = e && (e.code || '');
+  if (code === 'EAUTH' || /535|534|Username and Password not accepted|Invalid login|BadCredentials/i.test(m))
+    return 'el servidor rechazó el correo o la clave. En Gmail se debe usar una "contraseña de aplicación" de 16 letras, no la clave normal del correo';
+  if (code === 'EDNS' || /ENOTFOUND|EAI_AGAIN/i.test(m)) return 'no se encontró el servidor de correo (revise internet y el nombre del servidor)';
+  if (code === 'ETIMEDOUT' || code === 'ECONNECTION' || code === 'ESOCKET' || /ETIMEDOUT|ECONNREFUSED|ECONNRESET/i.test(m))
+    return 'no hubo conexión con el servidor de correo (revise internet, el puerto o el antivirus)';
+  if (code === 'EENVELOPE') return 'el correo de destino no es válido';
+  return m;
+}
+
 async function enviarCorreo(asunto, texto) {
   const cfg = bd.obtenerConfig();
   const destino = String(cfg.correo_destino || '').trim();
-  if (!destino) throw new Error('Falta el correo de destino');
-  if (!cfg.smtp_servidor || !cfg.smtp_usuario) throw new Error('Falta configurar el servidor de correo');
+  if (!destino) throw new Error('Falta el correo que recibe el resumen');
+  const { host, puerto, usuario } = datosServidor(cfg);
+  if (!usuario) throw new Error('Falta el correo que envía');
+  const clave = claveCorreo();
+  if (!clave) throw new Error('Falta la clave de aplicación del correo que envía');
   const nodemailer = require('nodemailer');
-  const puerto = Number(cfg.smtp_puerto) || 465;
   const t = nodemailer.createTransport({
-    host: cfg.smtp_servidor.trim(),
+    host,
     port: puerto,
     secure: puerto === 465,
-    auth: { user: cfg.smtp_usuario.trim(), pass: claveCorreo() },
+    auth: { user: usuario, pass: clave.replace(/\s+/g, '') },
     connectionTimeout: 15000,
     greetingTimeout: 15000,
     socketTimeout: 20000,
   });
-  await t.sendMail({ from: `"CajaLuz" <${cfg.smtp_usuario.trim()}>`, to: destino, subject: asunto, text: texto });
+  try {
+    await t.sendMail({ from: `"CajaLuz" <${usuario}>`, to: destino, subject: asunto, text: texto });
+  } catch (e) {
+    const err = new Error(explicarErrorCorreo(e));
+    err.original = e;
+    throw err;
+  }
   return destino;
 }
 
-// Solo números de teléfono: 56912345678. Abre WhatsApp (app o web) con el mensaje escrito; la persona toca Enviar.
-function abrirWhatsApp(numero, texto) {
-  const n = String(numero || '').replace(/\D/g, '');
+// Número de WhatsApp: solo dígitos con código de país. Para Chile, 56 + 9 dígitos (569XXXXXXXX).
+function numeroWhatsApp(numero) {
+  let n = String(numero || '').replace(/\D/g, '');
+  if (n.startsWith('00')) n = n.slice(2);
+  if (n.length === 9) n = '56' + n; // número chileno escrito sin el 56 (celular 9XXXXXXXX o fijo)
+  if (n.startsWith('56') && n.length !== 11)
+    throw new Error(`El número de WhatsApp tiene ${n.length} dígitos y uno chileno lleva 11: 56 9 XXXX XXXX`);
   if (n.length < 8 || n.length > 15) throw new Error('Número de WhatsApp no válido (ej.: 56912345678)');
-  return shell.openExternal(`https://wa.me/${n}?text=${encodeURIComponent(String(texto || '').slice(0, 3500))}`);
+  return n;
+}
+
+// Abre WhatsApp (app o web) con el mensaje escrito; la persona toca Enviar.
+async function abrirWhatsApp(numero, texto) {
+  const n = numeroWhatsApp(numero);
+  await shell.openExternal(`https://wa.me/${n}?text=${encodeURIComponent(String(texto || '').slice(0, 3500))}`);
+  return n;
 }
 
 ipcMain.handle('cerrarCaja', async (_e, datos) => {

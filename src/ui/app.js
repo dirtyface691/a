@@ -2783,10 +2783,10 @@ alMostrar.config = async () => {
   $('#cfg-smtp-clave').placeholder = config.smtp_clave_guardada === '1' ? 'Guardada (escriba para cambiarla)' : 'Sin clave';
 };
 
-$('#cfg-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
+// Guarda la configuración de la pantalla (y la clave del correo, si se escribió una). Devuelve true si se guardó.
+async function guardarFormConfig(mostrarAviso = true) {
   const valores = {};
-  for (const el of e.target.elements) {
+  for (const el of $('#cfg-form').elements) {
     if (!el.name) continue;
     valores[el.name] = CASILLAS.includes(el.name) ? (el.checked ? '1' : '0') : el.value;
   }
@@ -2798,19 +2798,43 @@ $('#cfg-form').addEventListener('submit', async (e) => {
     }
     config = await llamar('guardarConfig', valores);
     $('#cfg-smtp-clave').placeholder = config.smtp_clave_guardada === '1' ? 'Guardada (escriba para cambiarla)' : 'Sin clave';
-    aviso('Configuración guardada', 'ok');
+    const wa = $('#cfg-form').elements.whatsapp_resumen;
+    if (wa) wa.value = config.whatsapp_resumen || '';
+    if (mostrarAviso) aviso('Configuración guardada', 'ok');
+    return true;
   } catch (err) {
     error(err);
+    return false;
   }
+}
+
+$('#cfg-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await guardarFormConfig();
 });
 $('#cfg-abrir').addEventListener('click', () => window.caja.abrirCarpetaDatos());
 $('#cfg-probar-correo').addEventListener('click', async (e) => {
   e.target.disabled = true;
-  aviso('Enviando correo de prueba… (guarde antes la configuración)');
-  const r = await window.caja.probarCorreo();
-  e.target.disabled = false;
-  if (r.ok) aviso(`Correo de prueba enviado a ${r.valor}`, 'ok');
-  else error(r.error);
+  try {
+    if (!(await guardarFormConfig(false))) return;
+    aviso('Guardado. Enviando correo de prueba…');
+    const r = await window.caja.probarCorreo();
+    if (r.ok) aviso(`Correo de prueba enviado a ${r.valor}. Revise la bandeja de entrada (o Spam).`, 'ok');
+    else error(r.error);
+  } finally {
+    e.target.disabled = false;
+  }
+});
+$('#cfg-probar-whatsapp').addEventListener('click', async (e) => {
+  e.target.disabled = true;
+  try {
+    if (!(await guardarFormConfig(false))) return;
+    const r = await window.caja.whatsapp('resumen');
+    if (r.ok) aviso('Se abrió WhatsApp con el resumen de hoy: toque Enviar', 'ok');
+    else error(r.error);
+  } finally {
+    e.target.disabled = false;
+  }
 });
 $('#cfg-revisar').addEventListener('click', async () => {
   try {

@@ -1,11 +1,11 @@
 # CajaLuz: punto de venta
 
 Programa de escritorio para Windows con ventas, stock, cierre de caja y reportes.
-Versión 2.2.0.
+Versión 2.2.1.
 
 ## Instalar
 
-1. Copie `CajaLuz-Instalador-2.2.0.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
+1. Copie `CajaLuz-Instalador-2.2.1.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
 2. Si Windows muestra "Windows protegió su PC", haga clic en **Más información → Ejecutar de todas formas**.
    El aviso sale porque el programa no tiene firma digital comprada.
 3. Siga los pasos (Siguiente → Instalar → Terminar). No pide clave de administrador.
@@ -34,6 +34,11 @@ revise la fecha de la última venta que muestra y confirme. Antes de reemplazar,
 datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás restaurando esa copia.
 
 ## Novedades de la versión 2.2
+
+- **2.2.1:** con Gmail, Outlook o Yahoo el servidor de correo se completa solo; "Enviar correo de prueba" guarda antes
+  la configuración y explica el error si falla (por ejemplo, si se usó la clave normal en vez de la de aplicación);
+  se revisa que el número de WhatsApp chileno tenga 11 dígitos (si se escribe sin el 56, se agrega solo) y hay un
+  botón **Probar WhatsApp**.
 
 - **Resumen diario al cerrar la caja.** Al cerrar, CajaLuz muestra lo vendido (total, IVA, medios de pago,
   diferencia del arqueo, productos más vendidos) y **lo que falta reponer**, agrupado por proveedor.
