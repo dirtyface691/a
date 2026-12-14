@@ -4,6 +4,14 @@ const { contextBridge, ipcRenderer } = require('electron');
 // Puente seguro entre la pantalla y el proceso principal.
 contextBridge.exposeInMainWorld('caja', {
   bd: (metodo, ...args) => ipcRenderer.invoke('bd', metodo, args),
+  sesion: () => ipcRenderer.invoke('sesion'),
+  usuariosIngreso: () => ipcRenderer.invoke('usuariosIngreso'),
+  ingresar: (id, pin) => ipcRenderer.invoke('ingresar', id, pin),
+  crearPrimerAdmin: (datos) => ipcRenderer.invoke('crearPrimerAdmin', datos),
+  salir: () => ipcRenderer.invoke('salir'),
+  abrirCaja: (monto) => ipcRenderer.invoke('abrirCaja', monto),
+  vender: (datos) => ipcRenderer.invoke('vender', datos),
+  anularVenta: (id, motivo, pinAdmin) => ipcRenderer.invoke('anularVenta', id, motivo, pinAdmin),
   cerrarCaja: (datos) => ipcRenderer.invoke('cerrarCaja', datos),
   respaldarAhora: () => ipcRenderer.invoke('respaldarAhora'),
   abrirCarpetaDatos: () => ipcRenderer.invoke('abrirCarpetaDatos'),

@@ -2,6 +2,7 @@
 // Núcleo de CajaLuz: base de datos SQLite (sql.js) y reglas del negocio.
 // No depende de Electron, así se puede probar con `npm test`.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const initSqlJs = require('sql.js');
@@ -69,7 +70,37 @@ CREATE TABLE IF NOT EXISTS movimientos (
 );
 CREATE INDEX IF NOT EXISTS idx_mov_producto ON movimientos(producto_id, fecha);
 CREATE INDEX IF NOT EXISTS idx_mov_referencia ON movimientos(referencia);
+CREATE TABLE IF NOT EXISTS usuarios (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  rol TEXT NOT NULL,
+  pin_hash TEXT NOT NULL,
+  pin_sal TEXT NOT NULL,
+  activo INTEGER NOT NULL DEFAULT 1,
+  creado TEXT NOT NULL
+);
 `;
+
+// Columnas agregadas después de la versión 1.0: se crean al abrir una base antigua.
+const COLUMNAS_NUEVAS = [
+  ['ventas', 'usuario_id', 'INTEGER REFERENCES usuarios(id)'],
+  ['ventas', 'anulada_por', 'INTEGER REFERENCES usuarios(id)'],
+  ['cajas', 'usuario_apertura', 'INTEGER REFERENCES usuarios(id)'],
+  ['cajas', 'usuario_cierre', 'INTEGER REFERENCES usuarios(id)'],
+];
+
+const ROLES = ['admin', 'cajero'];
+const NOMBRE_ROL = { admin: 'Administrador', cajero: 'Cajero' };
+
+function hashPin(pin, sal) {
+  return crypto.scryptSync(String(pin), sal, 32).toString('hex');
+}
+
+function validarPin(pin) {
+  const t = String(pin ?? '').trim();
+  if (!/^\d{4,8}$/.test(t)) throw new Error('El PIN debe tener entre 4 y 8 números');
+  return t;
+}
 
 const CONFIG_INICIAL = {
   nombre_negocio: 'Mi Negocio',
@@ -194,6 +225,10 @@ class BaseDatos {
   _iniciar() {
     this.db.run('PRAGMA foreign_keys = ON;');
     this.db.exec(ESQUEMA);
+    for (const [tabla, columna, tipo] of COLUMNAS_NUEVAS) {
+      const existe = this.todos(`PRAGMA table_info(${tabla})`).some((c) => c.name === columna);
+      if (!existe) this.db.run(`ALTER TABLE ${tabla} ADD COLUMN ${columna} ${tipo}`);
+    }
     for (const [clave, valor] of Object.entries(CONFIG_INICIAL)) {
       this.db.run('INSERT OR IGNORE INTO config (clave, valor) VALUES (?, ?)', [clave, valor]);
     }
@@ -442,12 +477,16 @@ class BaseDatos {
     return this.uno('SELECT * FROM cajas WHERE cierre IS NULL ORDER BY id DESC LIMIT 1');
   }
 
-  abrirCaja(montoInicial) {
+  abrirCaja(montoInicial, usuarioId = null) {
     const monto = entero(montoInicial || 0, 'Monto inicial');
     if (monto < 0) throw new Error('El monto inicial no puede ser negativo');
     if (this.cajaAbierta()) throw new Error('Ya hay una caja abierta');
     return this.transaccion(() => {
-      this.ejecutar('INSERT INTO cajas (apertura, monto_inicial) VALUES (?, ?)', [ahora(), monto]);
+      this.ejecutar('INSERT INTO cajas (apertura, monto_inicial, usuario_apertura) VALUES (?, ?, ?)', [
+        ahora(),
+        monto,
+        usuarioId,
+      ]);
       return this.uno('SELECT * FROM cajas WHERE id = ?', [this.ultimoId()]);
     });
   }
@@ -473,9 +512,18 @@ class BaseDatos {
       [cajaId]
     );
     const efectivoEsperado = caja.monto_inicial + porMedio.efectivo.total;
+    caja.nombre_apertura = this._nombreUsuario(caja.usuario_apertura);
+    caja.nombre_cierre = this._nombreUsuario(caja.usuario_cierre);
     return {
       caja,
       porMedio,
+      productos: this._productosVendidos('v.caja_id = ?', [cajaId]),
+      porCajero: this.todos(
+        `SELECT COALESCE(u.nombre, '(sin usuario)') AS nombre, COUNT(*) AS cantidad, SUM(v.total) AS total
+         FROM ventas v LEFT JOIN usuarios u ON u.id = v.usuario_id
+         WHERE v.caja_id = ? AND v.anulada = 0 GROUP BY v.usuario_id ORDER BY total DESC`,
+        [cajaId]
+      ),
       cantidadVentas: tot.ventas,
       totalVentas: tot.total,
       anuladas,
@@ -484,16 +532,17 @@ class BaseDatos {
     };
   }
 
-  cerrarCaja({ efectivo_contado, notas = '' }) {
+  cerrarCaja({ efectivo_contado, notas = '', usuario_id = null }) {
     const caja = this.cajaAbierta();
     if (!caja) throw new Error('No hay una caja abierta');
     const contado = entero(efectivo_contado, 'Efectivo contado');
     if (contado < 0) throw new Error('El efectivo contado no puede ser negativo');
     this.transaccion(() => {
-      this.ejecutar('UPDATE cajas SET cierre = ?, efectivo_contado = ?, notas = ? WHERE id = ?', [
+      this.ejecutar('UPDATE cajas SET cierre = ?, efectivo_contado = ?, notas = ?, usuario_cierre = ? WHERE id = ?', [
         ahora(),
         contado,
         String(notas),
+        usuario_id,
         caja.id,
       ]);
     });
@@ -508,7 +557,7 @@ class BaseDatos {
   }
 
   // ---------- ventas ----------
-  registrarVenta({ items, medio_pago, pago_con = 0 }) {
+  registrarVenta({ items, medio_pago, pago_con = 0, usuario_id = null }) {
     const caja = this.cajaAbierta();
     if (!caja) throw new Error('Debe abrir la caja antes de vender');
     if (!MEDIOS_PAGO.includes(medio_pago)) throw new Error('Medio de pago no válido');
@@ -537,8 +586,8 @@ class BaseDatos {
 
     const ventaId = this.transaccion(() => {
       this.ejecutar(
-        'INSERT INTO ventas (fecha, caja_id, total, medio_pago, pago_con, vuelto) VALUES (?, ?, ?, ?, ?, ?)',
-        [ahora(), caja.id, total, medio_pago, pagoCon, vuelto]
+        'INSERT INTO ventas (fecha, caja_id, total, medio_pago, pago_con, vuelto, usuario_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [ahora(), caja.id, total, medio_pago, pagoCon, vuelto, usuario_id]
       );
       const id = this.ultimoId();
       for (const l of lineas) {
@@ -558,16 +607,22 @@ class BaseDatos {
     const venta = this.uno('SELECT * FROM ventas WHERE id = ?', [id]);
     if (!venta) throw new Error('Venta no encontrada');
     venta.items = this.todos('SELECT * FROM venta_items WHERE venta_id = ? ORDER BY id', [id]);
+    venta.cajero = this._nombreUsuario(venta.usuario_id);
+    venta.nombre_anulo = this._nombreUsuario(venta.anulada_por);
     return venta;
   }
 
-  anularVenta(id, motivo = '') {
+  anularVenta(id, motivo = '', usuarioId = null) {
     const venta = this.obtenerVenta(id);
     if (venta.anulada) throw new Error('La venta ya está anulada');
     const caja = this.uno('SELECT * FROM cajas WHERE id = ?', [venta.caja_id]);
     if (caja.cierre) throw new Error('No se puede anular: la caja de esa venta ya está cerrada');
     this.transaccion(() => {
-      this.ejecutar('UPDATE ventas SET anulada = 1, motivo_anulacion = ? WHERE id = ?', [String(motivo), id]);
+      this.ejecutar('UPDATE ventas SET anulada = 1, motivo_anulacion = ?, anulada_por = ? WHERE id = ?', [
+        String(motivo),
+        usuarioId,
+        id,
+      ]);
       for (const it of venta.items) {
         if (it.producto_id) this._mover(it.producto_id, 'anulacion', it.cantidad, `V-${id}`, motivo);
       }
@@ -576,7 +631,150 @@ class BaseDatos {
   }
 
   ventasDeCaja(cajaId) {
-    return this.todos('SELECT * FROM ventas WHERE caja_id = ? ORDER BY id DESC', [cajaId]);
+    return this.todos(
+      `SELECT v.*, u.nombre AS cajero FROM ventas v LEFT JOIN usuarios u ON u.id = v.usuario_id
+       WHERE v.caja_id = ? ORDER BY v.id DESC`,
+      [cajaId]
+    );
+  }
+
+  // Lo vendido en un día ("AAAA-MM-DD"): cada venta, totales por medio de pago y productos.
+  ventasDelDia(dia) {
+    const [a, b] = this._rango(dia, dia);
+    const ventas = this.todos(
+      `SELECT v.*, u.nombre AS cajero,
+              (SELECT SUM(cantidad) FROM venta_items i WHERE i.venta_id = v.id) AS unidades
+       FROM ventas v LEFT JOIN usuarios u ON u.id = v.usuario_id
+       WHERE v.fecha BETWEEN ? AND ? ORDER BY v.id DESC`,
+      [a, b]
+    );
+    const validas = ventas.filter((v) => !v.anulada);
+    const porMedio = {};
+    for (const m of MEDIOS_PAGO) porMedio[m] = { cantidad: 0, total: 0 };
+    for (const v of validas) {
+      porMedio[v.medio_pago].cantidad++;
+      porMedio[v.medio_pago].total += v.total;
+    }
+    const anuladas = ventas.filter((v) => v.anulada);
+    return {
+      dia,
+      ventas,
+      porMedio,
+      cantidadVentas: validas.length,
+      totalVentas: validas.reduce((s, v) => s + v.total, 0),
+      anuladas: { cantidad: anuladas.length, total: anuladas.reduce((s, v) => s + v.total, 0) },
+      productos: this._productosVendidos('v.fecha BETWEEN ? AND ?', [a, b]),
+    };
+  }
+
+  _productosVendidos(filtro, params) {
+    return this.todos(
+      `SELECT i.producto_id, i.nombre, SUM(i.cantidad) AS cantidad, SUM(i.subtotal) AS total
+       FROM venta_items i JOIN ventas v ON v.id = i.venta_id
+       WHERE v.anulada = 0 AND ${filtro}
+       GROUP BY i.producto_id, i.nombre ORDER BY cantidad DESC, i.nombre`,
+      params
+    );
+  }
+
+  // Productos activos para los botones de la pantalla de venta, ordenados por categoría.
+  productosParaVenta() {
+    return this.todos(
+      `SELECT id, codigo, nombre, categoria, precio, stock, stock_minimo FROM productos
+       WHERE activo = 1 ORDER BY categoria = '', categoria, nombre`
+    );
+  }
+
+  // ---------- usuarios ----------
+  _nombreUsuario(id) {
+    if (!id) return '';
+    const u = this.uno('SELECT nombre FROM usuarios WHERE id = ?', [id]);
+    return u ? u.nombre : '';
+  }
+
+  hayUsuarios() {
+    return !!this.uno('SELECT id FROM usuarios LIMIT 1');
+  }
+
+  // Lista para la pantalla de ingreso: sin datos del PIN.
+  listarUsuarios({ incluirInactivos = false } = {}) {
+    return this.todos(
+      `SELECT id, nombre, rol, activo, creado FROM usuarios ${incluirInactivos ? '' : 'WHERE activo = 1'}
+       ORDER BY rol = 'cajero', nombre`
+    );
+  }
+
+  _adminsActivos(excepto = null) {
+    return this.uno("SELECT COUNT(*) AS n FROM usuarios WHERE rol = 'admin' AND activo = 1 AND id <> ?", [
+      excepto || 0,
+    ]).n;
+  }
+
+  // Crea o modifica un usuario. El PIN solo cambia si se envía uno.
+  guardarUsuario({ id, nombre, rol, pin, activo }) {
+    const n = String(nombre || '').trim();
+    if (!n) throw new Error('El usuario necesita un nombre');
+    if (!ROLES.includes(rol)) throw new Error('Rol no válido');
+    const act = activo === undefined ? 1 : activo ? 1 : 0;
+    const uid = id ? Number(id) : null;
+    const otro = this.uno('SELECT id FROM usuarios WHERE nombre = ? COLLATE NOCASE', [n]);
+    if (otro && otro.id !== uid) throw new Error(`Ya existe un usuario llamado "${n}"`);
+    if (uid) {
+      const actual = this.uno('SELECT * FROM usuarios WHERE id = ?', [uid]);
+      if (!actual) throw new Error('Usuario no encontrado');
+      const dejaDeSerAdmin = actual.rol === 'admin' && actual.activo && (rol !== 'admin' || !act);
+      if (dejaDeSerAdmin && this._adminsActivos(uid) === 0) {
+        throw new Error('Debe quedar al menos un administrador activo');
+      }
+    } else if (pin === undefined || pin === null || pin === '') {
+      throw new Error('El usuario nuevo necesita un PIN');
+    }
+    const nuevoPin = pin === undefined || pin === null || pin === '' ? null : validarPin(pin);
+    return this.transaccion(() => {
+      let idFinal = uid;
+      if (uid) {
+        this.ejecutar('UPDATE usuarios SET nombre = ?, rol = ?, activo = ? WHERE id = ?', [n, rol, act, uid]);
+      } else {
+        this.ejecutar(
+          "INSERT INTO usuarios (nombre, rol, pin_hash, pin_sal, activo, creado) VALUES (?, ?, '', '', ?, ?)",
+          [n, rol, act, ahora()]
+        );
+        idFinal = this.ultimoId();
+      }
+      if (nuevoPin) {
+        const sal = crypto.randomBytes(16).toString('hex');
+        this.ejecutar('UPDATE usuarios SET pin_hash = ?, pin_sal = ? WHERE id = ?', [hashPin(nuevoPin, sal), sal, idFinal]);
+      }
+      return this.uno('SELECT id, nombre, rol, activo, creado FROM usuarios WHERE id = ?', [idFinal]);
+    });
+  }
+
+  // Primer uso: crea el administrador. Solo funciona si todavía no hay usuarios.
+  crearPrimerAdmin({ nombre, pin }) {
+    if (this.hayUsuarios()) throw new Error('Ya existen usuarios');
+    return this.guardarUsuario({ nombre, rol: 'admin', pin });
+  }
+
+  _pinCorrecto(u, pin) {
+    if (!u || !u.pin_sal) return false;
+    const a = Buffer.from(hashPin(String(pin ?? '').trim(), u.pin_sal), 'hex');
+    const b = Buffer.from(u.pin_hash, 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  // Devuelve el usuario si el PIN es correcto; si no, lanza un error.
+  verificarPin(usuarioId, pin) {
+    const u = this.uno('SELECT * FROM usuarios WHERE id = ? AND activo = 1', [usuarioId]);
+    if (!this._pinCorrecto(u, pin)) throw new Error('PIN incorrecto');
+    return { id: u.id, nombre: u.nombre, rol: u.rol };
+  }
+
+  // Busca un administrador activo con ese PIN (para autorizar desde la caja).
+  administradorConPin(pin) {
+    for (const u of this.todos("SELECT * FROM usuarios WHERE rol = 'admin' AND activo = 1")) {
+      if (this._pinCorrecto(u, pin)) return { id: u.id, nombre: u.nombre, rol: u.rol };
+    }
+    return null;
   }
 
   // ---------- reportes ----------
@@ -642,4 +840,4 @@ class BaseDatos {
   }
 }
 
-module.exports = { BaseDatos, MEDIOS_PAGO, ahora };
+module.exports = { BaseDatos, MEDIOS_PAGO, ROLES, NOMBRE_ROL, ahora };

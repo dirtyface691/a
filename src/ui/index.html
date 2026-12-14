@@ -11,38 +11,80 @@
     <div class="marca">CajaLuz</div>
     <nav id="menu">
       <button data-vista="vender" class="activo">Vender <kbd>F1</kbd></button>
-      <button data-vista="productos">Productos</button>
-      <button data-vista="stock">Stock</button>
-      <button data-vista="caja">Caja</button>
-      <button data-vista="reportes">Reportes</button>
-      <button data-vista="config">Configuración</button>
+      <button data-vista="dia">Ventas del día</button>
+      <button data-vista="caja">Caja y cierre</button>
+      <button data-vista="productos" data-rol="admin">Productos</button>
+      <button data-vista="stock" data-rol="admin">Stock</button>
+      <button data-vista="reportes" data-rol="admin">Reportes</button>
+      <button data-vista="config" data-rol="admin">Configuración</button>
     </nav>
     <div id="estado-caja" class="estado"></div>
+    <div class="usuario-actual">
+      <span id="u-nombre"></span>
+      <button id="u-salir" class="mini" title="Cerrar sesión o cambiar de usuario">Salir</button>
+    </div>
   </header>
+
+  <!-- ============ INGRESO ============ -->
+  <div id="ingreso" class="ingreso">
+    <div class="ingreso-caja">
+      <div class="marca-grande">CajaLuz</div>
+      <form id="ing-primero" hidden>
+        <h2>Bienvenido</h2>
+        <p class="ayuda">Cree el usuario <strong>administrador</strong>. Con él podrá cambiar precios, stock,
+          ver reportes y crear los usuarios de los cajeros.</p>
+        <label>Nombre <input name="nombre" type="text" autocomplete="off" required></label>
+        <div class="fila">
+          <label>PIN (4 a 8 números) <input name="pin" type="password" inputmode="numeric" autocomplete="off" required></label>
+          <label>Repita el PIN <input name="pin2" type="password" inputmode="numeric" autocomplete="off" required></label>
+        </div>
+        <p class="error" id="ing-primero-error"></p>
+        <div class="pie-acciones"><button class="primario">Crear administrador y entrar</button></div>
+      </form>
+      <div id="ing-usuarios" hidden>
+        <h2>¿Quién va a usar la caja?</h2>
+        <div id="ing-lista" class="ing-lista"></div>
+        <form id="ing-pin" hidden>
+          <p>PIN de <strong id="ing-quien"></strong></p>
+          <input id="ing-pin-input" type="password" inputmode="numeric" autocomplete="off" maxlength="8">
+          <div class="teclado" id="ing-teclado">
+            <button type="button">1</button><button type="button">2</button><button type="button">3</button>
+            <button type="button">4</button><button type="button">5</button><button type="button">6</button>
+            <button type="button">7</button><button type="button">8</button><button type="button">9</button>
+            <button type="button" data-tecla="borrar">⌫</button><button type="button">0</button>
+            <button class="primario" data-tecla="entrar">Entrar</button>
+          </div>
+          <p class="error" id="ing-error"></p>
+        </form>
+      </div>
+    </div>
+  </div>
 
   <main>
     <!-- ============ VENDER ============ -->
     <section id="vista-vender" class="vista activa">
       <div class="venta">
-        <div class="venta-izq">
+        <div class="venta-catalogo">
           <div class="buscador">
             <input id="v-buscar" type="text" autocomplete="off"
                    placeholder="Escanee el código o escriba el nombre (ej.: 3*7802820600100 para 3 unidades)">
             <ul id="v-sugerencias" class="sugerencias" hidden></ul>
           </div>
-          <div class="tabla-contenedor">
-            <table class="tabla" id="v-carrito">
-              <thead><tr><th>Producto</th><th class="num">Cant.</th><th class="num">Precio</th><th class="num">Subtotal</th><th></th></tr></thead>
-              <tbody></tbody>
-            </table>
-            <p id="v-vacio" class="vacio">Escanee un producto para empezar la venta.</p>
+          <div id="v-categorias" class="categorias"></div>
+          <div id="v-botones" class="botones-productos"></div>
+        </div>
+        <div class="venta-pedido">
+          <div class="pedido-titulo">
+            <h2>Pedido actual</h2>
+            <span id="v-items" class="sub">0 productos</span>
           </div>
+          <ul id="v-carrito" class="pedido"></ul>
+          <p id="v-vacio" class="vacio">Toque un producto o escanee su código para empezar la venta.</p>
         </div>
         <aside class="venta-der">
           <div class="total-caja">
             <div class="etiqueta">TOTAL</div>
             <div id="v-total" class="total">$0</div>
-            <div id="v-items" class="sub">0 productos</div>
           </div>
           <div class="medios" id="v-medios">
             <button data-medio="efectivo" class="medio activo">Efectivo</button>
@@ -62,6 +104,38 @@
           <h3>Últimas ventas</h3>
           <ul id="v-ultimas" class="lista-ventas"></ul>
         </aside>
+      </div>
+    </section>
+
+    <!-- ============ VENTAS DEL DÍA ============ -->
+    <section id="vista-dia" class="vista">
+      <div class="acciones">
+        <label>Día <input id="d-fecha" type="date"></label>
+        <button id="d-ver" class="secundario">Actualizar</button>
+        <span class="espacio"></span>
+        <button id="d-imprimir" class="secundario">Imprimir resumen del día</button>
+        <button id="d-cierre" class="primario">Ir al cierre de caja</button>
+      </div>
+      <div id="d-resumen" class="resumen"></div>
+      <div class="dos-columnas">
+        <div class="tarjeta">
+          <h2>Ventas</h2>
+          <div class="tabla-contenedor alto">
+            <table class="tabla" id="d-ventas">
+              <thead><tr><th>N°</th><th>Hora</th><th>Cajero</th><th>Medio</th><th class="num">Unid.</th><th class="num">Total</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="tarjeta">
+          <h2>Productos vendidos</h2>
+          <div class="tabla-contenedor alto">
+            <table class="tabla" id="d-productos">
+              <thead><tr><th>Producto</th><th class="num">Cantidad</th><th class="num">Total</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -131,7 +205,7 @@
     <section id="vista-caja" class="vista">
       <div class="dos-columnas">
         <div class="tarjeta" id="c-panel"></div>
-        <div class="tarjeta">
+        <div class="tarjeta" id="c-anteriores">
           <h2>Cierres anteriores</h2>
           <div class="tabla-contenedor">
             <table class="tabla" id="c-historial">
@@ -195,6 +269,16 @@
           </div>
           <p class="ayuda" id="cfg-version"></p>
         </div>
+        <div class="tarjeta">
+          <h2>Usuarios</h2>
+          <p class="ayuda">El cajero solo puede vender, abrir y cerrar la caja y ver las ventas del día.
+            Precios, stock, reportes, anulaciones y configuración quedan para el administrador.</p>
+          <table class="tabla" id="u-tabla">
+            <thead><tr><th>Nombre</th><th>Rol</th><th>Estado</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="pie-acciones"><button id="u-nuevo" class="primario">Nuevo usuario</button></div>
+        </div>
       </div>
     </section>
   </main>
@@ -222,6 +306,28 @@
       <div class="pie-acciones">
         <button value="cancelar" formnovalidate class="secundario">Cancelar</button>
         <button id="prod-guardar" value="guardar" class="primario">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Ventana para crear o editar usuarios -->
+  <dialog id="dlg-usuario">
+    <form method="dialog" id="usu-form">
+      <h2 id="usu-titulo">Usuario</h2>
+      <input type="hidden" name="id">
+      <label>Nombre <input name="nombre" type="text" autocomplete="off" required></label>
+      <label>Rol
+        <select name="rol">
+          <option value="cajero">Cajero</option>
+          <option value="admin">Administrador</option>
+        </select>
+      </label>
+      <label><span id="usu-pin-label">PIN (4 a 8 números)</span> <input name="pin" type="password" inputmode="numeric" autocomplete="off"></label>
+      <label class="check"><input name="activo" type="checkbox" checked> Activo (puede ingresar)</label>
+      <p id="usu-error" class="error"></p>
+      <div class="pie-acciones">
+        <button value="cancelar" formnovalidate class="secundario">Cancelar</button>
+        <button value="guardar" class="primario">Guardar</button>
       </div>
     </form>
   </dialog>

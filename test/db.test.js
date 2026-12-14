@@ -180,3 +180,98 @@ test('importar CSV: celdas vacías no borran el precio ni el costo de un product
   assert.strictEqual(p.costo, 700);
   assert.strictEqual(p.stock, 4);
 });
+
+// ---------- usuarios, ventas del día y cierre (fase 1) ----------
+
+test('primer administrador, PIN y usuarios', async () => {
+  const { bd } = await nueva();
+  assert.strictEqual(bd.hayUsuarios(), false);
+  const admin = bd.crearPrimerAdmin({ nombre: 'Manuel', pin: '1234' });
+  assert.strictEqual(admin.rol, 'admin');
+  assert.strictEqual(admin.pin_hash, undefined, 'no debe devolver el PIN');
+  assert.throws(() => bd.crearPrimerAdmin({ nombre: 'Otro', pin: '1234' }), /Ya existen/);
+  assert.deepStrictEqual(bd.verificarPin(admin.id, '1234'), { id: admin.id, nombre: 'Manuel', rol: 'admin' });
+  assert.throws(() => bd.verificarPin(admin.id, '9999'), /PIN incorrecto/);
+  assert.throws(() => bd.guardarUsuario({ nombre: 'Ana', rol: 'cajero', pin: '12' }), /entre 4 y 8/);
+  const ana = bd.guardarUsuario({ nombre: 'Ana', rol: 'cajero', pin: '5555' });
+  assert.throws(() => bd.guardarUsuario({ nombre: 'ana', rol: 'cajero', pin: '5555' }), /Ya existe/);
+  assert.strictEqual(bd.administradorConPin('5555'), null, 'el PIN de un cajero no autoriza');
+  assert.strictEqual(bd.administradorConPin('1234').id, admin.id);
+  // Cambiar nombre sin tocar el PIN.
+  bd.guardarUsuario({ id: ana.id, nombre: 'Ana María', rol: 'cajero' });
+  assert.strictEqual(bd.verificarPin(ana.id, '5555').nombre, 'Ana María');
+  // Usuario inactivo no puede entrar.
+  bd.guardarUsuario({ id: ana.id, nombre: 'Ana María', rol: 'cajero', activo: false });
+  assert.throws(() => bd.verificarPin(ana.id, '5555'), /PIN incorrecto/);
+  assert.strictEqual(bd.listarUsuarios().length, 1);
+});
+
+test('siempre queda un administrador activo', async () => {
+  const { bd } = await nueva();
+  const admin = bd.crearPrimerAdmin({ nombre: 'Manuel', pin: '1234' });
+  assert.throws(() => bd.guardarUsuario({ id: admin.id, nombre: 'Manuel', rol: 'cajero' }), /al menos un administrador/);
+  assert.throws(() => bd.guardarUsuario({ id: admin.id, nombre: 'Manuel', rol: 'admin', activo: false }), /al menos un administrador/);
+  bd.guardarUsuario({ nombre: 'Jefa', rol: 'admin', pin: '4321' });
+  bd.guardarUsuario({ id: admin.id, nombre: 'Manuel', rol: 'cajero' });
+  assert.strictEqual(bd.verificarPin(admin.id, '1234').rol, 'cajero');
+});
+
+test('ventas del día y cierre registran al cajero y los productos', async () => {
+  const { bd } = await nueva();
+  const admin = bd.crearPrimerAdmin({ nombre: 'Manuel', pin: '1234' });
+  const ana = bd.guardarUsuario({ nombre: 'Ana', rol: 'cajero', pin: '5555' });
+  const pan = bd.guardarProducto({ codigo: '1', nombre: 'Pan', categoria: 'Panadería', precio: 1000, stock: 50 });
+  const bebida = bd.guardarProducto({ codigo: '2', nombre: 'Bebida', categoria: 'Bebidas', precio: 1500, stock: 50 });
+  bd.abrirCaja(10000, ana.id);
+  const v1 = bd.registrarVenta({ items: [{ producto_id: pan.id, cantidad: 3 }], medio_pago: 'efectivo', usuario_id: ana.id });
+  bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 2 }, { producto_id: pan.id, cantidad: 1 }], medio_pago: 'debito', usuario_id: ana.id });
+  const v3 = bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 1 }], medio_pago: 'efectivo', usuario_id: ana.id });
+  bd.anularVenta(v3.id, 'error', admin.id);
+  assert.strictEqual(bd.obtenerVenta(v1.id).cajero, 'Ana');
+  assert.strictEqual(bd.obtenerVenta(v3.id).nombre_anulo, 'Manuel');
+
+  const { ahora } = require('../src/db');
+  const dia = bd.ventasDelDia(ahora().slice(0, 10));
+  assert.strictEqual(dia.cantidadVentas, 2);
+  assert.strictEqual(dia.totalVentas, 3000 + 4000);
+  assert.strictEqual(dia.porMedio.efectivo.total, 3000);
+  assert.strictEqual(dia.porMedio.debito.total, 4000);
+  assert.deepStrictEqual(dia.anuladas, { cantidad: 1, total: 1500 });
+  assert.strictEqual(dia.ventas[0].cajero, 'Ana');
+  const panDia = dia.productos.find((p) => p.nombre === 'Pan');
+  assert.strictEqual(panDia.cantidad, 4);
+  assert.strictEqual(dia.productos.find((p) => p.nombre === 'Bebida').cantidad, 2, 'la anulada no cuenta');
+
+  const r = bd.cerrarCaja({ efectivo_contado: 13000, usuario_id: ana.id });
+  assert.strictEqual(r.diferencia, 0);
+  assert.strictEqual(r.caja.nombre_apertura, 'Ana');
+  assert.strictEqual(r.caja.nombre_cierre, 'Ana');
+  assert.deepStrictEqual(r.porCajero, [{ nombre: 'Ana', cantidad: 2, total: 7000 }]);
+  assert.strictEqual(r.productos.length, 2);
+
+  const botones = bd.productosParaVenta();
+  assert.deepStrictEqual(botones.map((p) => p.categoria), ['Bebidas', 'Panadería']);
+  assert.strictEqual(botones[0].costo, undefined, 'los botones no llevan el costo');
+});
+
+test('una base de la versión 1.0 se actualiza sin perder datos', async () => {
+  const initSqlJs = require('sql.js');
+  const SQL = await initSqlJs();
+  const vieja = new SQL.Database();
+  vieja.exec(`CREATE TABLE cajas (id INTEGER PRIMARY KEY AUTOINCREMENT, apertura TEXT NOT NULL, cierre TEXT,
+    monto_inicial INTEGER NOT NULL DEFAULT 0, efectivo_contado INTEGER, notas TEXT DEFAULT '');
+    CREATE TABLE ventas (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, caja_id INTEGER NOT NULL,
+    total INTEGER NOT NULL, medio_pago TEXT NOT NULL, pago_con INTEGER NOT NULL DEFAULT 0, vuelto INTEGER NOT NULL DEFAULT 0,
+    anulada INTEGER NOT NULL DEFAULT 0, motivo_anulacion TEXT DEFAULT '');
+    INSERT INTO cajas (apertura, monto_inicial) VALUES ('2026-12-01T09:00:00', 5000);
+    INSERT INTO ventas (fecha, caja_id, total, medio_pago) VALUES ('2026-12-01T10:00:00', 1, 2500, 'efectivo');`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cajaluz-'));
+  const archivo = path.join(dir, 'caja.db');
+  fs.writeFileSync(archivo, Buffer.from(vieja.export()));
+  const bd = await BaseDatos.abrir(archivo);
+  assert.strictEqual(bd.hayUsuarios(), false);
+  const dia = bd.ventasDelDia('2026-12-01');
+  assert.strictEqual(dia.totalVentas, 2500);
+  assert.strictEqual(dia.ventas[0].cajero, null);
+  assert.strictEqual(bd.resumenCaja(1).caja.nombre_apertura, '');
+});

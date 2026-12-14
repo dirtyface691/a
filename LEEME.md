@@ -27,6 +27,11 @@ y cámbiele el nombre a `caja.db`. Antes, guarde el `caja.db` actual con otro no
 
 ## Primer uso
 
+0. **Administrador:** la primera vez el programa pide crear el usuario administrador, con un PIN de 4 a 8 números.
+   Después, en **Configuración → Usuarios**, cree un usuario **Cajero** para cada persona que atiende.
+   El cajero solo ve **Vender**, **Ventas del día** y **Caja y cierre**. Productos, precios, stock, reportes,
+   anulaciones y configuración quedan solo para el administrador. Tras 5 PIN equivocados seguidos, el ingreso
+   se bloquea 30 segundos.
 1. **Configuración:** escriba el nombre del negocio, RUT y dirección. Elija la impresora
    (la Epson L3250) y guarde.
 2. **Productos:** cree los productos uno a uno con **Nuevo producto** (el lector de código de barras
@@ -38,14 +43,16 @@ y cámbiele el nombre a `caja.db`. Antes, guarde el `caja.db` actual con otro no
 
 | Qué hacer | Dónde | Cómo |
 |---|---|---|
-| Vender | Vender (F1) | Escanee los productos. Para varias unidades escriba `3*` antes del código. Elija el medio de pago y presione **Cobrar** o F9. |
+| Vender | Vender (F1) | Toque los botones de los productos (agrupados por categoría) o escanee el código. Para varias unidades escriba `3*` antes del código. Elija el medio de pago y presione **Cobrar** o F9. |
 | Buscar sin código | Vender | Escriba parte del nombre, elija con las flechas y presione Enter. |
-| Cambiar la cantidad | Vender | Escriba la nueva cantidad en la columna Cant. |
-| Anular una venta | Vender → Últimas ventas → Ver | Escriba el motivo y presione **Anular venta**. El stock vuelve solo. Solo se puede mientras la caja de esa venta sigue abierta. |
+| Cambiar la cantidad | Vender → Pedido actual | Use los botones **+** y **−**, o escriba la cantidad. |
+| Anular una venta | Ventas del día → Ver | Escriba el motivo y presione **Anular venta**. Si está ingresado un cajero, el administrador debe escribir su PIN para autorizar. El stock vuelve solo. Solo se puede mientras la caja de esa venta sigue abierta. |
+| Ver lo vendido hoy | Ventas del día | Totales por medio de pago, cada venta con su cajero y los productos vendidos. Se puede imprimir. El administrador puede elegir otro día. |
+| Cambiar de usuario | Botón **Salir** (arriba a la derecha) | Vuelve a la pantalla de ingreso. |
 | Llegó mercadería | Stock → Entrada de mercadería | Escanee lo que llegó, revise cantidades y costo, y presione **Guardar entrada**. |
 | Contar el estante | Stock → Ajuste por inventario | Escanee el producto, escriba lo que contó y presione Enter. |
 | Ver la historia de un producto | Productos → Movimientos | Muestra cada venta, entrada y ajuste, con el stock que quedó. |
-| Cerrar el día | Caja | Cuente el efectivo, escríbalo y presione **Cerrar caja e imprimir**. Se imprime el cierre y se guarda un respaldo. |
+| Cerrar el día | Caja y cierre | Cuente el efectivo, escríbalo y presione **Cerrar caja e imprimir**. Se imprime el cierre (con quién abrió y cerró, ventas por cajero y productos vendidos) y se guarda un respaldo. |
 | Reportes | Reportes | Ventas por día, por producto, stock bajo e inventario valorizado. Se pueden imprimir o **Guardar para Excel**. |
 
 ## Importante

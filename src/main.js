@@ -11,6 +11,8 @@ app.commandLine.appendSwitch('lang', 'es-CL');
 
 let ventana = null;
 let bd = null;
+// Usuario que ingresó con su PIN. Los permisos se revisan aquí, no en la pantalla.
+let sesion = null;
 
 // Solo una ventana del programa a la vez: si ya está abierto, se trae al frente.
 const tieneElBloqueo = app.requestSingleInstanceLock();
@@ -62,15 +64,50 @@ function respaldar(motivo, destino) {
   return archivo;
 }
 
-// Funciones de la base de datos que la pantalla puede usar.
-const PERMITIDAS = new Set([
-  'obtenerConfig', 'guardarConfig',
-  'buscarProductos', 'productoPorCodigo', 'productoPorId', 'guardarProducto', 'categorias',
-  'entradaMercaderia', 'ajustarStock', 'movimientosProducto',
-  'cajaAbierta', 'abrirCaja', 'resumenCaja', 'cajasRecientes', 'ventasDeCaja',
-  'registrarVenta', 'obtenerVenta', 'anularVenta',
-  'reporteVentasPorDia', 'reporteVentasPorProducto', 'reporteStockBajo', 'reporteInventario',
+// Funciones de la base de datos que la pantalla puede usar, según el rol.
+// El cajero vende, abre y cierra la caja y ve lo vendido hoy. El resto es del administrador.
+const DEL_CAJERO = new Set([
+  'obtenerConfig',
+  'buscarProductos', 'productoPorCodigo', 'productoPorId', 'categorias', 'productosParaVenta',
+  'cajaAbierta', 'resumenCaja', 'ventasDeCaja', 'obtenerVenta', 'ventasDelDia',
 ]);
+const DEL_ADMIN = new Set([
+  ...DEL_CAJERO,
+  'guardarConfig', 'guardarProducto',
+  'entradaMercaderia', 'ajustarStock', 'movimientosProducto',
+  'cajasRecientes',
+  'reporteVentasPorDia', 'reporteVentasPorProducto', 'reporteStockBajo', 'reporteInventario',
+  'listarUsuarios', 'guardarUsuario',
+]);
+
+function esAdmin() {
+  return !!sesion && sesion.rol === 'admin';
+}
+
+function exigirSesion() {
+  if (!sesion) throw new Error('Debe ingresar con su usuario');
+}
+
+function exigirAdmin() {
+  exigirSesion();
+  if (!esAdmin()) throw new Error('Solo el administrador puede hacer esto');
+}
+
+// El cajero no ve los costos de los productos.
+function sinCosto(valor) {
+  if (Array.isArray(valor)) return valor.map(sinCosto);
+  if (valor && typeof valor === 'object' && 'costo' in valor) {
+    const { costo, ...resto } = valor;
+    return resto;
+  }
+  return valor;
+}
+
+function hoy() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 
 function responder(fn) {
   try {
@@ -80,14 +117,123 @@ function responder(fn) {
   }
 }
 
-ipcMain.handle('bd', (_e, metodo, args = []) => {
-  if (!PERMITIDAS.has(metodo)) return { ok: false, error: `Operación no permitida: ${metodo}` };
-  return responder(() => bd[metodo](...args));
+ipcMain.handle('bd', (_e, metodo, args = []) =>
+  responder(() => {
+    exigirSesion();
+    const permitidas = esAdmin() ? DEL_ADMIN : DEL_CAJERO;
+    if (!permitidas.has(metodo)) throw new Error('Solo el administrador puede hacer esto');
+    if (!esAdmin()) {
+      // El cajero solo ve el día de hoy y la caja abierta.
+      if (metodo === 'ventasDelDia') args = [hoy()];
+      if (metodo === 'resumenCaja' || metodo === 'ventasDeCaja') {
+        const abierta = bd.cajaAbierta();
+        if (!abierta || Number(args[0]) !== abierta.id) throw new Error('Solo el administrador puede ver cajas anteriores');
+      }
+      return sinCosto(bd[metodo](...args));
+    }
+    return bd[metodo](...args);
+  })
+);
+
+// ---------- ingreso de usuarios ----------
+// Tras 5 PIN incorrectos seguidos se bloquea el ingreso por 30 segundos.
+const intentos = { fallidos: 0, bloqueadoHasta: 0 };
+
+function revisarBloqueo() {
+  const espera = intentos.bloqueadoHasta - Date.now();
+  if (espera > 0) throw new Error(`Demasiados intentos. Espere ${Math.ceil(espera / 1000)} segundos.`);
+}
+
+function registrarIntento(exito) {
+  if (exito) {
+    intentos.fallidos = 0;
+    return;
+  }
+  intentos.fallidos++;
+  if (intentos.fallidos >= 5) {
+    intentos.fallidos = 0;
+    intentos.bloqueadoHasta = Date.now() + 30000;
+  }
+}
+
+function conPin(fn) {
+  revisarBloqueo();
+  try {
+    const r = fn();
+    registrarIntento(!!r);
+    return r;
+  } catch (e) {
+    registrarIntento(false);
+    throw e;
+  }
+}
+
+ipcMain.handle('sesion', () =>
+  responder(() => ({ usuario: sesion, hayUsuarios: bd.hayUsuarios() }))
+);
+
+ipcMain.handle('usuariosIngreso', () =>
+  responder(() => bd.listarUsuarios().map(({ id, nombre, rol }) => ({ id, nombre, rol })))
+);
+
+ipcMain.handle('ingresar', (_e, usuarioId, pin) =>
+  responder(() => {
+    sesion = conPin(() => bd.verificarPin(usuarioId, pin));
+    return sesion;
+  })
+);
+
+ipcMain.handle('crearPrimerAdmin', (_e, datos) =>
+  responder(() => {
+    const u = bd.crearPrimerAdmin(datos);
+    sesion = { id: u.id, nombre: u.nombre, rol: u.rol };
+    return sesion;
+  })
+);
+
+ipcMain.handle('salir', () => {
+  sesion = null;
+  return { ok: true };
 });
+
+// ---------- caja y ventas: quedan registradas con el usuario ----------
+ipcMain.handle('abrirCaja', (_e, monto) =>
+  responder(() => {
+    exigirSesion();
+    return bd.abrirCaja(monto, sesion.id);
+  })
+);
+
+ipcMain.handle('vender', (_e, datos) =>
+  responder(() => {
+    exigirSesion();
+    const items = (datos.items || []).map((it) => {
+      // Solo el administrador puede vender a un precio distinto al de la lista.
+      const { precio, ...resto } = it;
+      return esAdmin() && precio !== undefined ? { ...resto, precio } : resto;
+    });
+    const v = bd.registrarVenta({ ...datos, items, usuario_id: sesion.id });
+    return esAdmin() ? v : sinCosto(v);
+  })
+);
+
+// El cajero puede anular si un administrador escribe su PIN en ese momento.
+ipcMain.handle('anularVenta', (_e, id, motivo, pinAdmin) =>
+  responder(() => {
+    exigirSesion();
+    let autoriza = esAdmin() ? sesion : null;
+    if (!autoriza) {
+      autoriza = conPin(() => bd.administradorConPin(pinAdmin));
+      if (!autoriza) throw new Error('PIN de administrador incorrecto');
+    }
+    return bd.anularVenta(id, motivo, autoriza.id);
+  })
+);
 
 ipcMain.handle('cerrarCaja', (_e, datos) =>
   responder(() => {
-    const resumen = bd.cerrarCaja(datos);
+    exigirSesion();
+    const resumen = bd.cerrarCaja({ ...datos, usuario_id: sesion.id });
     let respaldo = null;
     try {
       respaldo = respaldar('cierre');
@@ -99,6 +245,7 @@ ipcMain.handle('cerrarCaja', (_e, datos) =>
 );
 
 ipcMain.handle('respaldarAhora', async () => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
   const r = await dialog.showOpenDialog(ventana, {
     title: 'Elija dónde guardar el respaldo (por ejemplo, el pendrive)',
     properties: ['openDirectory', 'createDirectory'],
@@ -107,7 +254,7 @@ ipcMain.handle('respaldarAhora', async () => {
   return responder(() => respaldar('manual', r.filePaths[0]));
 });
 
-ipcMain.handle('abrirCarpetaDatos', () => shell.openPath(carpetaDatos()));
+ipcMain.handle('abrirCarpetaDatos', () => (esAdmin() ? shell.openPath(carpetaDatos()) : ''));
 
 ipcMain.handle('info', () => ({
   version: app.getVersion(),
@@ -116,6 +263,7 @@ ipcMain.handle('info', () => ({
 }));
 
 ipcMain.handle('impresoras', async () => {
+  if (!esAdmin()) return [];
   try {
     const lista = await ventana.webContents.getPrintersAsync();
     return lista.map((p) => ({ nombre: p.name, predeterminada: !!p.isDefault }));
@@ -126,6 +274,7 @@ ipcMain.handle('impresoras', async () => {
 
 // Imprime un documento HTML (comprobante o cierre) en una ventana oculta.
 ipcMain.handle('imprimir', async (_e, html) => {
+  if (!sesion) return { ok: false, error: 'Debe ingresar con su usuario' };
   const cfg = bd.obtenerConfig();
   const oculta = new BrowserWindow({ show: false, webPreferences: { javascript: false } });
   try {
@@ -143,6 +292,7 @@ ipcMain.handle('imprimir', async (_e, html) => {
 });
 
 ipcMain.handle('exportarCSV', async (_e, nombre, texto) => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
   const r = await dialog.showSaveDialog(ventana, {
     title: 'Guardar reporte',
     defaultPath: path.join(app.getPath('documents'), nombre),
@@ -157,6 +307,7 @@ ipcMain.handle('exportarCSV', async (_e, nombre, texto) => {
 });
 
 ipcMain.handle('importarCSV', async () => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
   const r = await dialog.showOpenDialog(ventana, {
     title: 'Elija el archivo de productos',
     filters: [{ name: 'CSV', extensions: ['csv', 'txt'] }],

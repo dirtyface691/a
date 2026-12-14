@@ -1,6 +1,6 @@
 'use strict';
 /* global pesos, cantidad, leerPesos, leerCantidad, esc, fechaHora, fecha, hoyISO, NOMBRE_MEDIO,
-   documentoVenta, documentoCierre, documentoTabla, csv */
+   documentoVenta, documentoCierre, documentoTabla, documentoDia, csv */
 
 const $ = (sel, raiz = document) => raiz.querySelector(sel);
 const $$ = (sel, raiz = document) => [...raiz.querySelectorAll(sel)];
@@ -13,6 +13,17 @@ async function llamar(metodo, ...args) {
   if (!r.ok) throw new Error(r.error);
   return r.valor;
 }
+
+// Para las funciones del proceso principal que no pasan por la base (caja, ventas, sesión).
+async function pedir(fn, ...args) {
+  const r = await fn(...args);
+  if (!r.ok) throw new Error(r.error);
+  return r.valor;
+}
+
+const NOMBRE_ROL = { admin: 'Administrador', cajero: 'Cajero' };
+let usuario = null;
+const esAdmin = () => !!usuario && usuario.rol === 'admin';
 
 let temporizadorAviso = null;
 function aviso(mensaje, tipo = '') {
@@ -166,6 +177,8 @@ const alMostrar = {};
 let vistaActual = 'vender';
 
 function mostrarVista(nombre) {
+  const boton = $(`#menu button[data-vista="${nombre}"]`);
+  if (!usuario || (boton && boton.dataset.rol === 'admin' && !esAdmin())) return;
   vistaActual = nombre;
   for (const b of $$('#menu button')) b.classList.toggle('activo', b.dataset.vista === nombre);
   for (const v of $$('.vista')) v.classList.toggle('activa', v.id === `vista-${nombre}`);
@@ -193,7 +206,9 @@ async function actualizarEstadoCaja() {
 // ------------------------------------------------------------------
 // VENDER
 // ------------------------------------------------------------------
-const venta = { items: [], medio: 'efectivo' };
+const venta = { items: [], medio: 'efectivo', ultimo: -1 };
+const catalogo = { productos: [], categoria: '' };
+const SIN_CATEGORIA = '\u0000sin';
 
 function totalVenta() {
   return venta.items.reduce((s, it) => s + Math.round(it.cantidad * it.precio), 0);
@@ -201,27 +216,47 @@ function totalVenta() {
 
 function agregarAlCarrito(p, cant = 1) {
   if (!Number.isFinite(cant) || cant <= 0) return aviso('Cantidad no válida', 'error');
-  const existente = venta.items.find((it) => it.producto.id === p.id);
-  if (existente) existente.cantidad = Math.round((existente.cantidad + cant) * 1000) / 1000;
-  else venta.items.push({ producto: p, cantidad: cant, precio: p.precio });
-  const enCarrito = (existente ? existente.cantidad : cant);
+  let i = venta.items.findIndex((it) => it.producto.id === p.id);
+  if (i >= 0) venta.items[i].cantidad = Math.round((venta.items[i].cantidad + cant) * 1000) / 1000;
+  else i = venta.items.push({ producto: p, cantidad: cant, precio: p.precio }) - 1;
+  venta.ultimo = i;
+  const enCarrito = venta.items[i].cantidad;
   if (p.stock - enCarrito < 0) aviso(`Atención: "${p.nombre}" queda con stock ${cantidad(p.stock - enCarrito)}`, 'error');
   dibujarCarrito();
 }
 
+function cambiarCantidad(i, delta) {
+  const it = venta.items[i];
+  if (!it) return;
+  const nueva = Math.round((it.cantidad + delta) * 1000) / 1000;
+  if (nueva <= 0) {
+    venta.items.splice(i, 1);
+    venta.ultimo = -1;
+  } else {
+    it.cantidad = nueva;
+    venta.ultimo = i;
+  }
+  dibujarCarrito();
+}
+
 function dibujarCarrito() {
-  const cuerpo = $('#v-carrito tbody');
-  cuerpo.innerHTML = venta.items
+  const ul = $('#v-carrito');
+  ul.innerHTML = venta.items
     .map(
-      (it, i) => `<tr>
-        <td>${esc(it.producto.nombre)}<br><span class="ayuda">${esc(it.producto.codigo || '')}</span></td>
-        <td class="num"><input class="cant" data-i="${i}" value="${cantidad(it.cantidad)}"></td>
-        <td class="num">${pesos(it.precio)}</td>
-        <td class="num"><strong>${pesos(it.cantidad * it.precio)}</strong></td>
-        <td class="num"><button class="mini peligro" data-quitar="${i}" title="Quitar">✕</button></td>
-      </tr>`
+      (it, i) => `<li class="${i === venta.ultimo ? 'reciente' : ''}">
+        <div class="pedido-nombre">${esc(it.producto.nombre)}<span class="ayuda">${pesos(it.precio)} c/u</span></div>
+        <div class="pedido-cant">
+          <button class="paso" data-menos="${i}" title="Uno menos">−</button>
+          <input class="cant" data-i="${i}" value="${cantidad(it.cantidad)}">
+          <button class="paso" data-mas="${i}" title="Uno más">+</button>
+        </div>
+        <strong class="pedido-subtotal">${pesos(it.cantidad * it.precio)}</strong>
+        <button class="mini peligro" data-quitar="${i}" title="Quitar">✕</button>
+      </li>`
     )
     .join('');
+  const reciente = ul.querySelector('.reciente');
+  if (reciente) reciente.scrollIntoView({ block: 'nearest' });
   $('#v-vacio').hidden = venta.items.length > 0;
   const total = totalVenta();
   $('#v-total').textContent = pesos(total);
@@ -229,7 +264,78 @@ function dibujarCarrito() {
   $('#v-items').textContent = `${cantidad(unidades)} ${unidades === 1 ? 'producto' : 'productos'}`;
   dibujarBilletes(total);
   calcularVuelto();
+  marcarBotones();
 }
+
+// ---------- botones de productos por categoría ----------
+function claseCategoria(nombre) {
+  let h = 0;
+  for (const ch of nombre) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return nombre ? `cat-${h % 8}` : 'cat-sin';
+}
+
+async function cargarCatalogo() {
+  catalogo.productos = await llamar('productosParaVenta');
+  dibujarCategorias();
+  dibujarBotones();
+}
+
+function dibujarCategorias() {
+  const nombres = [...new Set(catalogo.productos.map((p) => p.categoria || SIN_CATEGORIA))];
+  if (catalogo.categoria && !nombres.includes(catalogo.categoria)) catalogo.categoria = '';
+  const boton = (valor, texto, clase) =>
+    `<button data-categoria="${esc(valor)}" class="${clase} ${catalogo.categoria === valor ? 'activo' : ''}">${esc(texto)}</button>`;
+  $('#v-categorias').innerHTML =
+    boton('', `Todos (${catalogo.productos.length})`, 'cat-todos') +
+    nombres
+      .map((c) => boton(c, c === SIN_CATEGORIA ? 'Sin categoría' : c, claseCategoria(c === SIN_CATEGORIA ? '' : c)))
+      .join('');
+}
+
+function dibujarBotones() {
+  const lista = catalogo.categoria
+    ? catalogo.productos.filter((p) => (p.categoria || SIN_CATEGORIA) === catalogo.categoria)
+    : catalogo.productos;
+  $('#v-botones').innerHTML = lista.length
+    ? lista
+        .map(
+          (p) => `<button class="prod ${claseCategoria(p.categoria)}" data-id="${p.id}">
+            <span class="prod-nombre">${esc(p.nombre)}</span>
+            <span class="prod-precio">${pesos(p.precio)}</span>
+            <span class="prod-stock ${claseStock(p)}">Stock ${cantidad(p.stock)}</span>
+            <span class="prod-marca" hidden></span>
+          </button>`
+        )
+        .join('')
+    : `<p class="vacio">${esAdmin() ? 'No hay productos. Créelos en la pestaña Productos.' : 'No hay productos cargados. Avise al administrador.'}</p>`;
+  marcarBotones();
+}
+
+// Muestra sobre cada botón cuántas unidades van en el pedido.
+function marcarBotones() {
+  const enPedido = new Map(venta.items.map((it) => [it.producto.id, it.cantidad]));
+  for (const b of $$('#v-botones .prod')) {
+    const c = enPedido.get(Number(b.dataset.id));
+    const marca = b.querySelector('.prod-marca');
+    marca.hidden = !c;
+    marca.textContent = c ? cantidad(c) : '';
+    b.classList.toggle('en-pedido', !!c);
+  }
+}
+
+$('#v-categorias').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-categoria]');
+  if (!b) return;
+  catalogo.categoria = b.dataset.categoria;
+  dibujarCategorias();
+  dibujarBotones();
+});
+$('#v-botones').addEventListener('click', (e) => {
+  const b = e.target.closest('.prod');
+  if (!b) return;
+  const p = catalogo.productos.find((x) => x.id === Number(b.dataset.id));
+  if (p) agregarAlCarrito(p, 1);
+});
 
 function dibujarBilletes(total) {
   const opciones = [1000, 2000, 5000, 10000, 20000].filter((b) => b >= total);
@@ -249,6 +355,7 @@ function calcularVuelto() {
 
 function limpiarVenta() {
   venta.items = [];
+  venta.ultimo = -1;
   $('#v-pago').value = '';
   elegirMedio('efectivo');
   dibujarCarrito();
@@ -268,8 +375,8 @@ async function cobrar() {
   $('#v-cobrar').disabled = true;
   try {
     const pago = venta.medio === 'efectivo' ? leerPesos($('#v-pago').value) : 0;
-    const v = await llamar('registrarVenta', {
-      items: venta.items.map((it) => ({ producto_id: it.producto.id, cantidad: it.cantidad, precio: it.precio })),
+    const v = await pedir(window.caja.vender, {
+      items: venta.items.map((it) => ({ producto_id: it.producto.id, cantidad: it.cantidad })),
       medio_pago: venta.medio,
       pago_con: pago,
     });
@@ -280,6 +387,7 @@ async function cobrar() {
     aviso(mensaje, 'ok');
     if (config.imprimir_al_vender === '1') imprimir(documentoVenta(v, config));
     dibujarUltimasVentas();
+    cargarCatalogo().catch(error);
   } catch (e) {
     error(e);
     if (/abrir la caja/.test(e.message)) mostrarVista('caja');
@@ -301,7 +409,7 @@ async function dibujarUltimasVentas() {
     ? ventas
         .map(
           (v) => `<li class="${v.anulada ? 'anulada' : ''}">
-            <span>N° ${v.id} · ${fechaHora(v.fecha).slice(11)} · ${NOMBRE_MEDIO[v.medio_pago]}</span>
+            <span>N° ${v.id} · ${fechaHora(v.fecha).slice(11)} · ${NOMBRE_MEDIO[v.medio_pago]}${v.cajero ? ` · ${esc(v.cajero)}` : ''}</span>
             <span><strong>${pesos(v.total)}</strong> <button class="mini" data-venta="${v.id}">Ver</button></span>
           </li>`
         )
@@ -316,10 +424,13 @@ async function verVenta(id) {
     .join('');
   const html = `<h2>Venta N° ${v.id} ${v.anulada ? '<span class="negativo">(ANULADA)</span>' : ''}</h2>
     <p class="ayuda">${fechaHora(v.fecha)} · ${NOMBRE_MEDIO[v.medio_pago]}${v.medio_pago === 'efectivo' ? ` · pagó con ${pesos(v.pago_con)}, vuelto ${pesos(v.vuelto)}` : ''}
-    ${v.anulada && v.motivo_anulacion ? `<br>Motivo de anulación: ${esc(v.motivo_anulacion)}` : ''}</p>
+    ${v.cajero ? `<br>Cajero: ${esc(v.cajero)}` : ''}
+    ${v.anulada && v.motivo_anulacion ? `<br>Motivo de anulación: ${esc(v.motivo_anulacion)}` : ''}
+    ${v.anulada && v.nombre_anulo ? ` · autorizó ${esc(v.nombre_anulo)}` : ''}</p>
     <table class="tabla"><thead><tr><th>Producto</th><th class="num">Cant.</th><th class="num">Precio</th><th class="num">Subtotal</th></tr></thead>
     <tbody>${filas}</tbody><tfoot><tr><td colspan="3">Total</td><td class="num">${pesos(v.total)}</td></tr></tfoot></table>
-    ${v.anulada ? '' : '<label class="motivo">Motivo, solo si va a anular <input id="det-motivo" type="text" placeholder="Ej.: error al escanear"></label>'}`;
+    ${v.anulada ? '' : '<label class="motivo">Motivo, solo si va a anular <input id="det-motivo" type="text" placeholder="Ej.: error al escanear"></label>'}
+    ${v.anulada || esAdmin() ? '' : '<label>PIN del administrador para autorizar la anulación <input id="det-pin" type="password" inputmode="numeric" autocomplete="off"></label>'}`;
   const botones = [{ texto: 'Reimprimir', accion: () => imprimir(documentoVenta(v, config)) }];
   if (!v.anulada) {
     botones.unshift({
@@ -332,12 +443,19 @@ async function verVenta(id) {
           $('#det-motivo').focus();
           return true;
         }
+        const pin = esAdmin() ? '' : $('#det-pin').value.trim();
+        if (!esAdmin() && !pin) {
+          aviso('Pida al administrador que escriba su PIN', 'error');
+          $('#det-pin').focus();
+          return true;
+        }
         if (!confirm(`¿Anular la venta N° ${v.id} por ${pesos(v.total)}?\nLos productos vuelven al stock.`)) return true;
         try {
-          await llamar('anularVenta', v.id, motivo);
+          await pedir(window.caja.anularVenta, v.id, motivo, pin);
           aviso(`Venta N° ${v.id} anulada`, 'ok');
           dibujarUltimasVentas();
-          if (vistaActual === 'caja') alMostrar.caja();
+          cargarCatalogo().catch(error);
+          if (vistaActual === 'caja' || vistaActual === 'dia') alMostrar[vistaActual]();
         } catch (e) {
           error(e);
           return true;
@@ -352,19 +470,25 @@ crearBuscador($('#v-buscar'), $('#v-sugerencias'), agregarAlCarrito, { conCantid
 
 $('#v-carrito').addEventListener('change', (e) => {
   if (!e.target.matches('input.cant')) return;
-  const it = venta.items[Number(e.target.dataset.i)];
+  const i = Number(e.target.dataset.i);
   const c = leerCantidad(e.target.value);
   if (!Number.isFinite(c) || c <= 0) {
     aviso('Cantidad no válida', 'error');
   } else {
-    it.cantidad = c;
+    venta.items[i].cantidad = c;
+    venta.ultimo = i;
   }
   dibujarCarrito();
 });
 $('#v-carrito').addEventListener('click', (e) => {
+  const mas = e.target.closest('[data-mas]');
+  if (mas) return cambiarCantidad(Number(mas.dataset.mas), 1);
+  const menos = e.target.closest('[data-menos]');
+  if (menos) return cambiarCantidad(Number(menos.dataset.menos), -1);
   const b = e.target.closest('[data-quitar]');
   if (!b) return;
   venta.items.splice(Number(b.dataset.quitar), 1);
+  venta.ultimo = -1;
   dibujarCarrito();
   $('#v-buscar').focus();
 });
@@ -393,7 +517,7 @@ $('#v-ultimas').addEventListener('click', (e) => {
 });
 
 alMostrar.vender = async () => {
-  await dibujarUltimasVentas();
+  await Promise.all([dibujarUltimasVentas(), cargarCatalogo()]);
   $('#v-buscar').focus();
 };
 
@@ -687,7 +811,7 @@ async function dibujarCaja() {
     $('#c-inicial').focus();
     const abrir = async () => {
       try {
-        await llamar('abrirCaja', leerPesos($('#c-inicial').value));
+        await pedir(window.caja.abrirCaja, leerPesos($('#c-inicial').value));
         aviso('Caja abierta. ¡Buenas ventas!', 'ok');
         mostrarVista('vender');
       } catch (e) {
@@ -700,7 +824,7 @@ async function dibujarCaja() {
     const r = await llamar('resumenCaja', caja.id);
     const ventas = await llamar('ventasDeCaja', caja.id);
     panel.innerHTML = `<h2>Caja abierta</h2>
-      <p class="ayuda">Desde ${fechaHora(caja.apertura)}</p>
+      <p class="ayuda">Desde ${fechaHora(caja.apertura)}${r.caja.nombre_apertura ? `, abierta por ${esc(r.caja.nombre_apertura)}` : ''}</p>
       ${cifrasCaja(r)}
       <h3>Cierre de caja</h3>
       <div class="fila">
@@ -712,7 +836,7 @@ async function dibujarCaja() {
       <h3>Ventas de esta caja (${ventas.length})</h3>
       <div class="tabla-contenedor ventas-caja">
         <table class="tabla"><tbody>${ventas
-          .map((v) => `<tr class="${v.anulada ? 'inactivo' : ''}"><td>N° ${v.id}</td><td>${fechaHora(v.fecha).slice(11)}</td><td>${NOMBRE_MEDIO[v.medio_pago]}${v.anulada ? ' · ANULADA' : ''}</td><td class="num">${pesos(v.total)}</td><td class="num"><button class="mini" data-venta="${v.id}">Ver</button></td></tr>`)
+          .map((v) => `<tr class="${v.anulada ? 'inactivo' : ''}"><td>N° ${v.id}</td><td>${fechaHora(v.fecha).slice(11)}</td><td>${esc(v.cajero || '')}</td><td>${NOMBRE_MEDIO[v.medio_pago]}${v.anulada ? ' · ANULADA' : ''}</td><td class="num">${pesos(v.total)}</td><td class="num"><button class="mini" data-venta="${v.id}">Ver</button></td></tr>`)
           .join('')}</tbody></table>
       </div>`;
     $('#c-contado').addEventListener('input', () => {
@@ -738,7 +862,8 @@ async function dibujarCaja() {
       dibujarCaja();
     });
   }
-  await dibujarHistorial();
+  $('#c-anteriores').hidden = !esAdmin();
+  if (esAdmin()) await dibujarHistorial();
 }
 
 async function dibujarHistorial() {
@@ -762,7 +887,8 @@ $('#c-historial').addEventListener('click', async (e) => {
     const r = await llamar('resumenCaja', Number(b.dataset.caja));
     mostrarDetalle(
       `<h2>Cierre de caja N° ${r.caja.id}</h2>
-       <p class="ayuda">${fechaHora(r.caja.apertura)} → ${fechaHora(r.caja.cierre)}</p>
+       <p class="ayuda">${fechaHora(r.caja.apertura)} → ${fechaHora(r.caja.cierre)}
+         ${r.caja.nombre_apertura || r.caja.nombre_cierre ? `<br>Abrió: ${esc(r.caja.nombre_apertura || '-')} · Cerró: ${esc(r.caja.nombre_cierre || '-')}` : ''}</p>
        ${cifrasCaja(r)}
        <div class="cifras"><div><span>Efectivo contado</span><strong>${pesos(r.caja.efectivo_contado)}</strong></div>
        <div><span>Diferencia</span><strong class="${r.diferencia === 0 ? 'diferencia-ok' : 'diferencia-mal'}">${pesos(r.diferencia)}</strong></div></div>
@@ -775,6 +901,117 @@ $('#c-historial').addEventListener('click', async (e) => {
 });
 
 alMostrar.caja = dibujarCaja;
+
+// ------------------------------------------------------------------
+// VENTAS DEL DÍA
+// ------------------------------------------------------------------
+let ultimoDia = null;
+
+async function dibujarDia() {
+  const inp = $('#d-fecha');
+  if (!inp.value || !esAdmin()) inp.value = hoyISO();
+  inp.disabled = !esAdmin();
+  const r = await llamar('ventasDelDia', inp.value);
+  ultimoDia = r;
+  const dato = (k, v, clase = '') => `<div class="dato ${clase}"><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`;
+  $('#d-resumen').innerHTML =
+    dato('Total vendido', pesos(r.totalVentas), 'destacado') +
+    dato('N° de ventas', r.cantidadVentas) +
+    dato('Venta promedio', pesos(r.cantidadVentas ? r.totalVentas / r.cantidadVentas : 0)) +
+    Object.entries(r.porMedio)
+      .map(([m, v]) => dato(`${NOMBRE_MEDIO[m]} (${v.cantidad})`, pesos(v.total)))
+      .join('') +
+    dato(`Anuladas (${r.anuladas.cantidad})`, pesos(r.anuladas.total));
+  $('#d-ventas tbody').innerHTML = r.ventas.length
+    ? r.ventas
+        .map(
+          (v) => `<tr class="${v.anulada ? 'inactivo' : ''}"><td>${v.id}</td><td>${fechaHora(v.fecha).slice(11)}</td>
+            <td>${esc(v.cajero || '')}</td><td>${NOMBRE_MEDIO[v.medio_pago]}${v.anulada ? ' · ANULADA' : ''}</td>
+            <td class="num">${cantidad(v.unidades)}</td><td class="num"><strong>${pesos(v.total)}</strong></td>
+            <td class="num"><button class="mini" data-venta="${v.id}">Ver</button></td></tr>`
+        )
+        .join('')
+    : '<tr><td colspan="7" class="vacio">No hay ventas este día.</td></tr>';
+  $('#d-productos tbody').innerHTML = r.productos.length
+    ? r.productos
+        .map((p) => `<tr><td>${esc(p.nombre)}</td><td class="num">${cantidad(p.cantidad)}</td><td class="num">${pesos(p.total)}</td></tr>`)
+        .join('')
+    : '<tr><td colspan="3" class="vacio">Sin productos vendidos.</td></tr>';
+}
+
+$('#d-fecha').addEventListener('change', () => dibujarDia().catch(error));
+$('#d-ver').addEventListener('click', () => dibujarDia().catch(error));
+$('#d-ventas').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-venta]');
+  if (b) verVenta(Number(b.dataset.venta)).catch(error);
+});
+$('#d-imprimir').addEventListener('click', () => ultimoDia && imprimir(documentoDia(ultimoDia, config)));
+$('#d-cierre').addEventListener('click', () => mostrarVista('caja'));
+
+alMostrar.dia = dibujarDia;
+
+// ------------------------------------------------------------------
+// USUARIOS (configuración, solo administrador)
+// ------------------------------------------------------------------
+async function dibujarUsuarios() {
+  const lista = await llamar('listarUsuarios', { incluirInactivos: true });
+  $('#u-tabla tbody').innerHTML = lista
+    .map(
+      (u) => `<tr class="${u.activo ? '' : 'inactivo'}"><td>${esc(u.nombre)}</td><td>${NOMBRE_ROL[u.rol] || esc(u.rol)}</td>
+        <td>${u.activo ? 'Activo' : 'Inactivo'}</td>
+        <td class="num"><button class="mini" data-usuario="${u.id}">Editar</button></td></tr>`
+    )
+    .join('');
+  return lista;
+}
+
+async function abrirUsuario(id) {
+  const form = $('#usu-form');
+  form.reset();
+  $('#usu-error').textContent = '';
+  let u = { id: '', nombre: '', rol: 'cajero', activo: 1 };
+  if (id) u = (await llamar('listarUsuarios', { incluirInactivos: true })).find((x) => x.id === id);
+  form.id.value = u.id || '';
+  form.nombre.value = u.nombre;
+  form.rol.value = u.rol;
+  form.activo.checked = !!u.activo;
+  form.pin.required = !id;
+  $('#usu-pin-label').textContent = id ? 'Nuevo PIN (déjelo vacío para no cambiarlo)' : 'PIN (4 a 8 números)';
+  $('#usu-titulo').textContent = id ? 'Editar usuario' : 'Nuevo usuario';
+  $('#dlg-usuario').showModal();
+  form.nombre.focus();
+}
+
+$('#usu-form').addEventListener('submit', async (e) => {
+  if (e.submitter && e.submitter.value === 'cancelar') return;
+  e.preventDefault();
+  const form = e.target;
+  try {
+    const u = await llamar('guardarUsuario', {
+      id: form.id.value ? Number(form.id.value) : undefined,
+      nombre: form.nombre.value,
+      rol: form.rol.value,
+      pin: form.pin.value.trim(),
+      activo: form.activo.checked,
+    });
+    $('#dlg-usuario').close();
+    aviso(`Usuario ${u.nombre} guardado`, 'ok');
+    if (u.id === usuario.id) {
+      // Si el administrador se quitó a sí mismo el rol o se desactivó, vuelve a ingresar.
+      if (u.rol !== usuario.rol || !u.activo) return cerrarSesion(true);
+      usuario.nombre = u.nombre;
+      mostrarUsuario();
+    }
+    dibujarUsuarios();
+  } catch (err) {
+    $('#usu-error').textContent = err.message;
+  }
+});
+$('#u-nuevo').addEventListener('click', () => abrirUsuario().catch(error));
+$('#u-tabla').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-usuario]');
+  if (b) abrirUsuario(Number(b.dataset.usuario)).catch(error);
+});
 
 // ------------------------------------------------------------------
 // REPORTES
@@ -936,6 +1173,7 @@ alMostrar.config = async () => {
     if (CASILLAS.includes(el.name)) el.checked = config[el.name] === '1';
     else el.value = config[el.name] ?? '';
   }
+  await dibujarUsuarios();
   const info = await window.caja.info();
   $('#cfg-archivo').textContent = info.archivoDatos;
   $('#cfg-respaldos').textContent = info.carpetaRespaldos;
@@ -967,7 +1205,7 @@ $('#cfg-respaldar').addEventListener('click', async () => {
 // Atajos de teclado
 // ------------------------------------------------------------------
 document.addEventListener('keydown', (e) => {
-  if (document.querySelector('dialog[open]')) return;
+  if (!usuario || document.querySelector('dialog[open]')) return;
   if (e.key === 'F1') {
     e.preventDefault();
     mostrarVista('vender');
@@ -983,14 +1221,115 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ------------------------------------------------------------------
+// Ingreso con usuario y PIN
+// ------------------------------------------------------------------
+let elegidoIngreso = null;
+
+function mostrarUsuario() {
+  $('#u-nombre').textContent = `${usuario.nombre} · ${NOMBRE_ROL[usuario.rol]}`;
+}
+
+async function mostrarIngreso() {
+  usuario = null;
+  elegidoIngreso = null;
+  document.body.classList.remove('rol-admin', 'rol-cajero');
+  $('#ingreso').hidden = false;
+  for (const d of $$('dialog[open]')) d.close();
+  const { hayUsuarios } = await pedir(window.caja.sesion);
+  $('#ing-primero').hidden = hayUsuarios;
+  $('#ing-usuarios').hidden = !hayUsuarios;
+  $('#ing-pin').hidden = true;
+  if (!hayUsuarios) {
+    $('#ing-primero').reset();
+    $('#ing-primero').nombre.focus();
+    return;
+  }
+  const lista = await pedir(window.caja.usuariosIngreso);
+  $('#ing-lista').innerHTML = lista
+    .map(
+      (u) => `<button type="button" data-id="${u.id}" data-nombre="${esc(u.nombre)}">
+        <strong>${esc(u.nombre)}</strong><span>${NOMBRE_ROL[u.rol]}</span></button>`
+    )
+    .join('');
+  if (lista.length === 1) elegirIngreso($('#ing-lista button'));
+}
+
+function elegirIngreso(boton) {
+  elegidoIngreso = Number(boton.dataset.id);
+  for (const b of $$('#ing-lista button')) b.classList.toggle('activo', b === boton);
+  $('#ing-quien').textContent = boton.dataset.nombre;
+  $('#ing-error').textContent = '';
+  $('#ing-pin').hidden = false;
+  $('#ing-pin-input').value = '';
+  $('#ing-pin-input').focus();
+}
+
+async function entrar(u) {
+  usuario = u;
+  document.body.classList.add(`rol-${u.rol}`);
+  mostrarUsuario();
+  $('#ingreso').hidden = true;
+  await cargarConfig();
+  limpiarVenta();
+  const caja = await actualizarEstadoCaja();
+  mostrarVista(caja ? 'vender' : 'caja');
+}
+
+async function cerrarSesion(sinPreguntar = false) {
+  if (!sinPreguntar && venta.items.length && !confirm('Hay una venta sin cobrar. ¿Salir de todas formas?')) return;
+  venta.items = [];
+  await window.caja.salir();
+  await mostrarIngreso();
+}
+
+$('#ing-lista').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-id]');
+  if (b) elegirIngreso(b);
+});
+$('#ing-teclado').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b || b.dataset.tecla === 'entrar') return;
+  const inp = $('#ing-pin-input');
+  if (b.dataset.tecla === 'borrar') inp.value = inp.value.slice(0, -1);
+  else if (inp.value.length < 8) inp.value += b.textContent;
+  inp.focus();
+});
+$('#ing-pin').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!elegidoIngreso) return;
+  try {
+    await entrar(await pedir(window.caja.ingresar, elegidoIngreso, $('#ing-pin-input').value));
+  } catch (err) {
+    $('#ing-error').textContent = err.message;
+    $('#ing-pin-input').value = '';
+    $('#ing-pin-input').focus();
+  }
+});
+$('#ing-primero').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (f.pin.value !== f.pin2.value) {
+    $('#ing-primero-error').textContent = 'Los dos PIN no coinciden';
+    return;
+  }
+  try {
+    await entrar(await pedir(window.caja.crearPrimerAdmin, { nombre: f.nombre.value, pin: f.pin.value }));
+    aviso('Administrador creado. Puede agregar cajeros en Configuración.', 'ok');
+  } catch (err) {
+    $('#ing-primero-error').textContent = err.message;
+  }
+});
+$('#u-salir').addEventListener('click', () => cerrarSesion().catch(error));
+
+// ------------------------------------------------------------------
 // Inicio
 // ------------------------------------------------------------------
 (async () => {
   try {
-    await cargarConfig();
     dibujarCarrito();
-    const caja = await actualizarEstadoCaja();
-    mostrarVista(caja ? 'vender' : 'caja');
+    const { usuario: u } = await pedir(window.caja.sesion);
+    if (u) await entrar(u);
+    else await mostrarIngreso();
   } catch (e) {
     error(e);
   }

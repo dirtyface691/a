@@ -94,6 +94,7 @@ function documentoVenta(venta, cfg) {
     <hr>
     <div>Venta N° ${venta.id}${venta.anulada ? ' — ANULADA' : ''}</div>
     <div>${fechaHora(venta.fecha)}</div>
+    ${venta.cajero ? `<div>Atendió: ${esc(venta.cajero)}</div>` : ''}
     <hr>
     <table>${filas}</table>
     <hr>
@@ -118,6 +119,8 @@ function documentoCierre(resumen, cfg) {
     <div class="centro"><strong>CIERRE DE CAJA N° ${c.id}</strong></div>
     <div>Apertura: ${fechaHora(c.apertura)}</div>
     <div>Cierre: ${fechaHora(c.cierre)}</div>
+    ${c.nombre_apertura ? `<div>Abrió: ${esc(c.nombre_apertura)}</div>` : ''}
+    ${c.nombre_cierre ? `<div>Cerró: ${esc(c.nombre_cierre)}</div>` : ''}
     <hr>
     <table>
       ${filas}
@@ -132,7 +135,51 @@ function documentoCierre(resumen, cfg) {
       <tr><td><strong>Diferencia</strong></td><td class="der"><strong>${pesos(resumen.diferencia)}</strong></td></tr>
     </table>
     ${resumen.anuladas.cantidad ? `<hr><div>Ventas anuladas: ${resumen.anuladas.cantidad} (${pesos(resumen.anuladas.total)})</div>` : ''}
+    ${tablaCajeros(resumen.porCajero)}
+    ${tablaProductos(resumen.productos)}
     ${c.notas ? `<hr><div>Notas: ${esc(c.notas)}</div>` : ''}
+  </div></body></html>`;
+}
+
+function tablaCajeros(lista) {
+  if (!lista || !lista.length) return '';
+  return `<hr><div><strong>Ventas por cajero</strong></div><table>${lista
+    .map((u) => `<tr><td>${esc(u.nombre)} (${u.cantidad})</td><td class="der">${pesos(u.total)}</td></tr>`)
+    .join('')}</table>`;
+}
+
+function tablaProductos(lista) {
+  if (!lista || !lista.length) return '';
+  return `<hr><div><strong>Productos vendidos</strong></div><table>${lista
+    .map((p) => `<tr><td>${cantidad(p.cantidad)} x ${esc(p.nombre)}</td><td class="der">${pesos(p.total)}</td></tr>`)
+    .join('')}</table>`;
+}
+
+// Resumen de lo vendido en un día (todas las cajas del día).
+function documentoDia(r, cfg) {
+  const filas = Object.entries(r.porMedio)
+    .map(([m, v]) => `<tr><td>${NOMBRE_MEDIO[m]} (${v.cantidad})</td><td class="der">${pesos(v.total)}</td></tr>`)
+    .join('');
+  const cajeros = {};
+  for (const v of r.ventas.filter((x) => !x.anulada)) {
+    const n = v.cajero || '(sin usuario)';
+    cajeros[n] = cajeros[n] || { nombre: n, cantidad: 0, total: 0 };
+    cajeros[n].cantidad++;
+    cajeros[n].total += v.total;
+  }
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${ESTILO_DOC}</head><body><div class="doc">
+    ${encabezado(cfg)}
+    <hr>
+    <div class="centro"><strong>VENTAS DEL DÍA ${fecha(r.dia)}</strong></div>
+    <div class="chico">Impreso: ${fechaHora(new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19))}</div>
+    <hr>
+    <table>
+      ${filas}
+      <tr class="total"><td>TOTAL (${r.cantidadVentas})</td><td class="der">${pesos(r.totalVentas)}</td></tr>
+    </table>
+    ${r.anuladas.cantidad ? `<hr><div>Ventas anuladas: ${r.anuladas.cantidad} (${pesos(r.anuladas.total)})</div>` : ''}
+    ${tablaCajeros(Object.values(cajeros))}
+    ${tablaProductos(r.productos)}
   </div></body></html>`;
 }
 
