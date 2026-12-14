@@ -33,6 +33,16 @@ Para recuperar un respaldo: Configuración → **Restaurar un respaldo…** (sol
 revise la fecha de la última venta que muestra y confirme. Antes de reemplazar, el programa guarda una copia de los
 datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás restaurando esa copia.
 
+## Novedades de la versión 2.3 (seguridad de la caja)
+
+- **Retiros con autorización:** cuando un cajero saca dinero de la caja (retiro o pago), un administrador debe escribir su PIN. Nunca se puede retirar más que el efectivo que debería haber.
+- **Cierre ciego:** el cajero no ve el efectivo esperado mientras la caja está abierta. Cuenta, escribe lo contado y recién al cerrar ve si sobra o falta. El administrador sigue viendo todo.
+- **PIN único:** dos usuarios ya no pueden tener el mismo PIN.
+- **Bloqueo por PIN incorrecto más fuerte:** tras 5 intentos fallidos el bloqueo dura 30 segundos, luego 1, 5 y 15 minutos si se sigue fallando. Reiniciar el programa no lo borra y queda en la auditoría.
+- **Aviso del respaldo externo:** si la copia al pendrive, OneDrive o Google Drive falla, o pasa más de un día sin copia, aparece un aviso rojo para el administrador.
+- **Validaciones nuevas:** los productos por unidad no se venden ni se devuelven en fracciones; no se venden productos desactivados; un vuelto de más de $200.000 se rechaza (por ejemplo, si se escaneó un código en "Pagó con"); el conteo de stock no acepta negativos; precios y costos tienen un máximo de $100 millones; lo pagado con vale se devuelve como vale.
+- **Exportar a Excel más seguro:** los textos que empiezan con =, +, - o @ no se ejecutan como fórmula.
+
 ## Novedades de la versión 2.2
 
 - **2.2.1:** con Gmail, Outlook o Yahoo el servidor de correo se completa solo; "Enviar correo de prueba" guarda antes

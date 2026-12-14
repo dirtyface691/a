@@ -4,7 +4,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, safeStorage } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { BaseDatos, tomarBloqueo } = require('./db');
+const { BaseDatos, tomarBloqueo, ahora } = require('./db');
 
 // Fechas, números y menús en español de Chile.
 app.commandLine.appendSwitch('lang', 'es-CL');
@@ -126,8 +126,12 @@ function respaldar(motivo, destino) {
       fs.mkdirSync(cfg.carpeta_respaldo_extra, { recursive: true });
       copiarVerificando(bd.archivo, path.join(cfg.carpeta_respaldo_extra, nombre));
       borrarAntiguos(cfg.carpeta_respaldo_extra, guardar);
+      bd.guardarEstado('respaldo_extra', { fecha: ahora(), carpeta: cfg.carpeta_respaldo_extra, error: '' });
     } catch (e) {
-      console.error('No se pudo copiar a la carpeta extra de respaldos:', e.message);
+      // Antes este error quedaba escondido: ahora la pantalla avisa que la copia externa no se está haciendo.
+      const previo = bd.leerEstado('respaldo_extra', {}) || {};
+      bd.guardarEstado('respaldo_extra', { ...previo, carpeta: cfg.carpeta_respaldo_extra, error: e.message, fallo: ahora() });
+      registrarError('respaldo extra', e);
     }
   }
   return archivo;
@@ -222,6 +226,14 @@ function sinCosto(valor) {
   return valor;
 }
 
+// Cierre ciego: con la caja abierta, el cajero no ve cuánto efectivo debería haber; cuenta primero
+// y la diferencia aparece recién al cerrar.
+function cierreCiego(r) {
+  if (!r || !r.caja || r.caja.cierre) return r;
+  const { efectivoEsperado, diferencia, ...resto } = r;
+  return { ...resto, ciego: true };
+}
+
 function hoy() {
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
@@ -250,7 +262,25 @@ function responder(fn) {
 }
 
 // Estado del guardado en disco: la pantalla muestra un aviso si hay datos sin guardar.
-ipcMain.handle('estadoDatos', () => (bd ? bd.estadoGuardado() : { pendiente: false, error: '' }));
+ipcMain.handle('estadoDatos', () => {
+  if (!bd) return { pendiente: false, error: '' };
+  const r = bd.estadoGuardado();
+  // Copia externa (pendrive, OneDrive): se avisa al administrador si falló o si pasó más de un día sin copia.
+  const carpeta = bd.obtenerConfig().carpeta_respaldo_extra;
+  if (esAdmin() && carpeta) {
+    const e = bd.leerEstado('respaldo_extra', {}) || {};
+    const ultima = e.carpeta === carpeta && e.fecha ? Date.parse(e.fecha) : 0;
+    const vieja = Date.now() - ultima > 26 * 3600 * 1000;
+    if ((e.carpeta === carpeta && e.error) || vieja) {
+      r.respaldoExtra = {
+        carpeta,
+        ultima: ultima ? e.fecha : '',
+        error: e.carpeta === carpeta ? e.error || '' : '',
+      };
+    }
+  }
+  return r;
+});
 
 ipcMain.handle('bd', (_e, metodo, args = []) =>
   responder(() => {
@@ -261,7 +291,12 @@ ipcMain.handle('bd', (_e, metodo, args = []) =>
       args = [{ ...args[0], whatsapp_resumen: numeroWhatsApp(args[0].whatsapp_resumen) }, ...args.slice(1)];
     }
     if (metodo === 'obtenerConfig' || metodo === 'guardarConfig') return sinSecretos(bd[metodo](...args));
-    if (CON_USUARIO.has(metodo)) args = [{ ...(args[0] || {}), usuario_id: sesion.id }, ...args.slice(1)];
+    if (metodo === 'movimientoCaja') {
+      // Un retiro de dinero hecho por el cajero necesita el PIN del administrador.
+      const datos = args[0] || {};
+      const autoriza = datos.tipo === 'egreso' && !esAdmin() ? autorizacion(args[1], true) : null;
+      args = [{ ...datos, usuario_id: sesion.id, autoriza_id: autoriza ? autoriza.id : null }];
+    } else if (CON_USUARIO.has(metodo)) args = [{ ...(args[0] || {}), usuario_id: sesion.id }, ...args.slice(1)];
     if (metodo === 'cerrarToma') args = [args[0], { usuario_id: sesion.id }];
     if (esAdmin()) return bd[metodo](...args);
     if (sesion.rol === 'cajero') {
@@ -271,31 +306,45 @@ ipcMain.handle('bd', (_e, metodo, args = []) =>
         const abierta = bd.cajaAbierta();
         if (!abierta || Number(args[0]) !== abierta.id) throw new Error('Solo el administrador puede ver cajas anteriores');
       }
-      return sinCosto(bd[metodo](...args));
+      const r = sinCosto(bd[metodo](...args));
+      return metodo === 'resumenCaja' ? cierreCiego(r) : r;
     }
     return bd[metodo](...args);
   })
 );
 
 // ---------- ingreso de usuarios ----------
-// Tras 5 PIN incorrectos seguidos se bloquea el ingreso por 30 segundos.
-const intentos = { fallidos: 0, bloqueadoHasta: 0 };
+// Tras 5 PIN incorrectos seguidos se bloquea el ingreso y las autorizaciones. Cada bloqueo seguido dura más
+// (30 s, 1 min, 5 min, 15 min) y queda guardado en los datos: reiniciar el programa no lo borra.
+const ESPERAS_PIN = [30, 60, 300, 900];
+
+function estadoPin() {
+  return { fallidos: 0, rondas: 0, hasta: 0, ...(bd.leerEstado('intentos_pin', {}) || {}) };
+}
 
 function revisarBloqueo() {
-  const espera = intentos.bloqueadoHasta - Date.now();
-  if (espera > 0) throw new Error(`Demasiados intentos. Espere ${Math.ceil(espera / 1000)} segundos.`);
+  const espera = estadoPin().hasta - Date.now();
+  if (espera > 0) {
+    const s = Math.ceil(espera / 1000);
+    throw new Error(`Demasiados intentos. Espere ${s >= 120 ? `${Math.ceil(s / 60)} minutos` : `${s} segundos`}.`);
+  }
 }
 
 function registrarIntento(exito) {
+  const e = estadoPin();
   if (exito) {
-    intentos.fallidos = 0;
+    if (e.fallidos || e.rondas) bd.guardarEstado('intentos_pin', { fallidos: 0, rondas: 0, hasta: 0 });
     return;
   }
-  intentos.fallidos++;
-  if (intentos.fallidos >= 5) {
-    intentos.fallidos = 0;
-    intentos.bloqueadoHasta = Date.now() + 30000;
+  e.fallidos++;
+  if (e.fallidos >= 5) {
+    const segundos = ESPERAS_PIN[Math.min(e.rondas, ESPERAS_PIN.length - 1)];
+    e.fallidos = 0;
+    e.rondas++;
+    e.hasta = Date.now() + segundos * 1000;
+    bd.registrarAuditoria('Bloqueo por PIN incorrecto', `5 PIN incorrectos seguidos: bloqueo de ${segundos} segundos`, sesion && sesion.id);
   }
+  bd.guardarEstado('intentos_pin', e);
 }
 
 function conPin(fn) {
@@ -358,8 +407,12 @@ ipcMain.handle('abrirCaja', (_e, monto) =>
 function autorizacion(pinAdmin, obligatoria) {
   if (esAdmin()) return sesion;
   if (!obligatoria && !pinAdmin) return null;
+  if (!pinAdmin) throw new Error('Se necesita el PIN de un administrador');
   const a = conPin(() => bd.administradorConPin(pinAdmin));
-  if (!a) throw new Error('PIN de administrador incorrecto');
+  if (!a) {
+    bd.registrarAuditoria('PIN de administrador incorrecto', `Autorización pedida por "${sesion.nombre}"`, sesion.id);
+    throw new Error('PIN de administrador incorrecto');
+  }
   return a;
 }
 
@@ -663,8 +716,9 @@ ipcMain.handle('abrirCarpetaDatos', () => (esAdmin() ? shell.openPath(carpetaDat
 
 ipcMain.handle('info', () => ({
   version: app.getVersion(),
-  archivoDatos: bd ? bd.archivo : '',
-  carpetaRespaldos: carpetaRespaldos(),
+  // Las rutas de los archivos solo las ve el administrador.
+  archivoDatos: esAdmin() && bd ? bd.archivo : '',
+  carpetaRespaldos: esAdmin() ? carpetaRespaldos() : '',
 }));
 
 ipcMain.handle('impresoras', async () => {

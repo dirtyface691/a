@@ -1724,14 +1724,15 @@ function cifrasCaja(r) {
     ${r.descuentos ? `<div><span>Descuentos dados</span><strong>${pesos(r.descuentos)}</strong></div>` : ''}
   </div>
   <h3>Efectivo</h3>
-  <div class="cifras">
+  ${r.ciego ? '<p class="ayuda">Cierre ciego: cuente el efectivo y escríbalo abajo; la diferencia se muestra al cerrar.</p>' : ''}
+  <div class="cifras${r.ciego ? ' oculto' : ''}">
     <div><span>Monto inicial</span><strong>${pesos(r.caja.monto_inicial)}</strong></div>
     <div><span>+ Ventas en efectivo</span><strong>${pesos(r.porMedio.efectivo.total)}</strong></div>
     ${r.ingresos ? `<div><span>+ Ingresos de dinero</span><strong>${pesos(r.ingresos)}</strong></div>` : ''}
     ${r.abonosEfectivo ? `<div><span>+ Abonos de clientes</span><strong>${pesos(r.abonosEfectivo)}</strong></div>` : ''}
     ${r.egresos ? `<div><span>− Retiros y pagos</span><strong>${pesos(r.egresos)}</strong></div>` : ''}
     ${dev.porMedio.efectivo ? `<div><span>− Devoluciones en efectivo</span><strong>${pesos(dev.porMedio.efectivo)}</strong></div>` : ''}
-    <div class="total-fila"><span>Efectivo esperado en caja</span><strong>${pesos(r.efectivoEsperado)}</strong></div>
+    ${r.ciego ? '<div class="total-fila"><span>Efectivo esperado en caja</span><strong>Se ve al cerrar</strong></div>' : `<div class="total-fila"><span>Efectivo esperado en caja</span><strong>${pesos(r.efectivoEsperado)}</strong></div>`}
   </div>
   ${r.iva ? `<p class="ayuda">Venta neta ${pesos(r.iva.neto + r.iva.iva)}: neto ${pesos(r.iva.neto)} + IVA ${String(r.iva.tasa).replace('.', ',')} % ${pesos(r.iva.iva)}</p>` : ''}`;
 }
@@ -1784,7 +1785,7 @@ async function dibujarCaja() {
       <h3>Cierre de caja</h3>
       <div class="fila">
         <label>Efectivo contado en caja <input id="c-contado" type="text" inputmode="numeric" placeholder="$0"></label>
-        <label>Diferencia <input id="c-dif" type="text" disabled></label>
+        ${r.ciego ? '' : '<label>Diferencia <input id="c-dif" type="text" disabled></label>'}
       </div>
       <label>Notas <input id="c-notas" type="text" placeholder="Opcional"></label>
       <div class="pie-acciones"><button id="c-cerrar" class="primario">Cerrar caja e imprimir</button></div>
@@ -1795,6 +1796,7 @@ async function dibujarCaja() {
           .join('')}</tbody></table>
       </div>`;
     $('#c-contado').addEventListener('input', () => {
+      if (r.ciego) return;
       const d = leerPesos($('#c-contado').value) - r.efectivoEsperado;
       $('#c-dif').value = `${pesos(d)} ${d === 0 ? '(cuadra)' : d > 0 ? '(sobra)' : '(falta)'}`;
     });
@@ -1804,7 +1806,14 @@ async function dibujarCaja() {
     });
     $('#c-mguardar').addEventListener('click', async () => {
       try {
-        await llamar('movimientoCaja', { tipo: $('#c-mtipo').value, monto: leerPesos($('#c-mmonto').value), motivo: $('#c-mmotivo').value });
+        const datos = { tipo: $('#c-mtipo').value, monto: leerPesos($('#c-mmonto').value), motivo: $('#c-mmotivo').value };
+        let pin = null;
+        if (datos.tipo === 'egreso' && !esAdmin()) {
+          // Los retiros del cajero los autoriza un administrador con su PIN.
+          pin = await pedirPinAdmin(`Retiro de ${pesos(datos.monto)}: ${datos.motivo || 'sin motivo'}`);
+          if (!pin) return;
+        }
+        await llamar('movimientoCaja', datos, pin);
         aviso('Movimiento registrado', 'ok');
         dibujarCaja();
       } catch (e) {
@@ -1815,13 +1824,16 @@ async function dibujarCaja() {
       const texto = $('#c-contado').value.trim();
       if (!texto) return aviso('Escriba el efectivo contado (aunque sea $0)', 'error');
       const contado = leerPesos(texto);
-      const d = contado - r.efectivoEsperado;
-      if (!confirm(`¿Cerrar la caja?\n\nEfectivo esperado: ${pesos(r.efectivoEsperado)}\nEfectivo contado: ${pesos(contado)}\nDiferencia: ${pesos(d)}`)) return;
+      const pregunta = r.ciego
+        ? `¿Cerrar la caja con ${pesos(contado)} de efectivo contado?\n\nDespués de cerrar no se puede cambiar.`
+        : `¿Cerrar la caja?\n\nEfectivo esperado: ${pesos(r.efectivoEsperado)}\nEfectivo contado: ${pesos(contado)}\nDiferencia: ${pesos(contado - r.efectivoEsperado)}`;
+      if (!confirm(pregunta)) return;
       const res = await window.caja.cerrarCaja({ efectivo_contado: contado, notas: $('#c-notas').value });
       if (!res.ok) return error(res.error);
       const { resumen, respaldo, diario, correo, whatsapp } = res.valor;
       await imprimir(documentoCierre(resumen, config));
       if (respaldo && respaldo.startsWith('ERROR')) aviso(`Caja cerrada, pero el respaldo falló: ${respaldo}`, 'error');
+      else if (r.ciego) aviso(`Caja cerrada. Diferencia: ${pesos(resumen.diferencia)} ${resumen.diferencia === 0 ? '(cuadra)' : resumen.diferencia > 0 ? '(sobra)' : '(falta)'}`, resumen.diferencia === 0 ? 'ok' : 'error');
       else aviso('Caja cerrada y respaldo guardado', 'ok');
       dibujarCaja();
       mostrarResumenDiario(diario, resumen.caja.id, [correo, whatsapp].filter(Boolean));
@@ -2854,8 +2866,15 @@ setInterval(async () => {
   try {
     const e = await window.caja.estadoDatos();
     const el = $('#alerta-disco');
-    el.hidden = !e.pendiente;
+    el.hidden = !e.pendiente && !e.respaldoExtra;
     if (e.pendiente) el.textContent = `Atención: los últimos cambios aún no se pudieron guardar en el disco (${e.error}). No cierre el programa; se reintenta solo.`;
+    else if (e.respaldoExtra) {
+      const x = e.respaldoExtra;
+      el.textContent =
+        `Atención: la copia de respaldo en ${x.carpeta} no se está haciendo` +
+        (x.error ? ` (${x.error})` : '') +
+        `. Última copia: ${x.ultima ? fechaHora(x.ultima.slice(0, 19)) : 'nunca'}. Conecte el pendrive o revise la carpeta en Configuración.`;
+    }
   } catch {
     /* sin respuesta: se intenta de nuevo */
   }
