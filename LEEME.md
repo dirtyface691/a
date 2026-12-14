@@ -1,11 +1,11 @@
 # CajaLuz: punto de venta
 
 Programa de escritorio para Windows con ventas, stock, cierre de caja y reportes.
-Versión 2.1.1.
+Versión 2.2.0.
 
 ## Instalar
 
-1. Copie `CajaLuz-Instalador-2.1.1.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
+1. Copie `CajaLuz-Instalador-2.2.0.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
 2. Si Windows muestra "Windows protegió su PC", haga clic en **Más información → Ejecutar de todas formas**.
    El aviso sale porque el programa no tiene firma digital comprada.
 3. Siga los pasos (Siguiente → Instalar → Terminar). No pide clave de administrador.
@@ -32,6 +32,25 @@ No requiere instalar MySQL, Java ni nada más. Tampoco toca Openbravo.
 Para recuperar un respaldo: Configuración → **Restaurar un respaldo…** (solo administrador). Elija el archivo,
 revise la fecha de la última venta que muestra y confirme. Antes de reemplazar, el programa guarda una copia de los
 datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás restaurando esa copia.
+
+## Novedades de la versión 2.2
+
+- **Resumen diario al cerrar la caja.** Al cerrar, CajaLuz muestra lo vendido (total, IVA, medios de pago,
+  diferencia del arqueo, productos más vendidos) y **lo que falta reponer**, agrupado por proveedor.
+  Se puede copiar, enviar por correo y abrir en WhatsApp.
+  - **Correo:** Configuración → "Resumen diario al cerrar la caja". Marque "Enviar por correo", escriba el correo
+    que lo recibe y los datos del correo que lo envía. Con Gmail: servidor `smtp.gmail.com`, puerto `465`, usuario = su
+    correo Gmail y como clave una **contraseña de aplicación** (Cuenta de Google → Seguridad → Verificación en dos pasos →
+    Contraseñas de aplicaciones), no la clave normal. Use **Probar correo** para revisar. La clave se guarda cifrada en el
+    computador (Windows) y nunca se muestra.
+  - **WhatsApp:** escriba el número con código de país (ej. 56912345678). Al cerrar se abre WhatsApp con el mensaje listo
+    y usted solo toca **Enviar**. El envío totalmente automático, sin tocar nada, requiere la API de WhatsApp Business
+    (servicio externo pagado) y no viene incluido.
+  - Si el correo falla (sin internet, clave mala), el cierre igual queda guardado; solo se avisa que no se envió.
+- **Lista de compras automática** (Compras → "Lista de compras automática"): crea un pedido en borrador para
+  **cada proveedor** con los productos bajo el stock mínimo, pidiendo hasta el stock máximo y descontando lo que ya está
+  pedido. Cada pedido se puede revisar, editar, imprimir o mandar por WhatsApp, y al recibirlo suma el stock como siempre.
+  En la ficha de cada producto se puede elegir su **proveedor habitual**; si no tiene, se usa el último al que se le compró.
 
 ## Novedades de la versión 2.1
 

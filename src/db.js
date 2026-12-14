@@ -276,6 +276,7 @@ const COLUMNAS_NUEVAS = [
   ['venta_items', 'promocion', "TEXT NOT NULL DEFAULT ''"],
   ['venta_items', 'costo', 'INTEGER'],
   ['movimientos', 'costo', 'INTEGER'],
+  ['productos', 'proveedor_id', 'INTEGER'],
 ];
 
 const UNIDADES = ['un', 'kg', 'lt', 'mt'];
@@ -321,6 +322,15 @@ const CONFIG_INICIAL = {
   metodo_costo: 'promedio',
   // Los precios incluyen IVA; los reportes muestran el neto y el IVA con esta tasa.
   tasa_iva: '19',
+  // Resumen diario al cerrar la caja.
+  enviar_resumen_correo: '0',
+  correo_destino: '',
+  smtp_servidor: '',
+  smtp_puerto: '465',
+  smtp_usuario: '',
+  smtp_clave_cifrada: '',
+  whatsapp_resumen: '',
+  abrir_whatsapp_al_cerrar: '0',
 };
 
 // "vale": vale de cambio por una devolución. "cuenta": fiado a la cuenta corriente del cliente.
@@ -813,7 +823,9 @@ class BaseDatos {
       const cambiadas = [];
       for (const [clave, valor] of Object.entries(v)) {
         if (!(clave in CONFIG_INICIAL)) throw new Error(`Opción desconocida: ${clave}`);
-        if (String(antes[clave] ?? '') !== String(valor ?? '')) cambiadas.push(`${clave}: ${antes[clave] ?? ''} -> ${valor ?? ''}`);
+        if (String(antes[clave] ?? '') !== String(valor ?? '')) {
+          cambiadas.push(clave.includes('clave') ? `${clave}: cambiada` : `${clave}: ${antes[clave] ?? ''} -> ${valor ?? ''}`);
+        }
         this.ejecutar('INSERT OR REPLACE INTO config (clave, valor) VALUES (?, ?)', [clave, String(valor ?? '')]);
       }
       if (cambiadas.length) this.auditar('Configuración', cambiadas.join('; '));
@@ -862,6 +874,9 @@ class BaseDatos {
     const unidad = dato('unidad', 'un') || 'un';
     if (!UNIDADES.includes(unidad)) throw new Error('Unidad no válida');
     const vence = dato('vence', null) ? String(dato('vence', null)) : null;
+    const provDato = dato('proveedor_id', null);
+    const proveedorId = provDato ? Number(provDato) : null;
+    if (proveedorId && !this.uno('SELECT id FROM proveedores WHERE id = ?', [proveedorId])) throw new Error('Proveedor no encontrado');
     if (vence && !/^\d{4}-\d{2}-\d{2}$/.test(vence)) throw new Error('Fecha de vencimiento no válida');
     const activo = datos.activo === undefined ? 1 : datos.activo ? 1 : 0;
     const id = datos.id ? Number(datos.id) : null;
@@ -883,17 +898,17 @@ class BaseDatos {
         if (cambios.length) this.auditar('Producto modificado', `"${nombreCompleto(antes)}": ${cambios.join(', ')}`);
         this.ejecutar(
           `UPDATE productos SET codigo=?, nombre=?, categoria=?, precio=?, costo=?, stock_minimo=?, activo=?,
-             variante=?, unidad=?, stock_maximo=?, vence=? WHERE id=?`,
-          [codigo, nombre, categoria, precio, costo, stockMinimo, activo, variante, unidad, stockMaximo, vence, id]
+             variante=?, unidad=?, stock_maximo=?, vence=?, proveedor_id=? WHERE id=?`,
+          [codigo, nombre, categoria, precio, costo, stockMinimo, activo, variante, unidad, stockMaximo, vence, proveedorId, id]
         );
         return this.productoPorId(id);
       }
       const stockInicial = numero(datos.stock ?? 0, 'Stock inicial');
       this.ejecutar(
         `INSERT INTO productos (codigo, nombre, categoria, precio, costo, stock, stock_minimo, activo, creado,
-                                variante, unidad, stock_maximo, vence)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
-        [codigo, nombre, categoria, precio, costo, stockMinimo, activo, ahora(), variante, unidad, stockMaximo, vence]
+                                variante, unidad, stock_maximo, vence, proveedor_id)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [codigo, nombre, categoria, precio, costo, stockMinimo, activo, ahora(), variante, unidad, stockMaximo, vence, proveedorId]
       );
       const nuevoId = this.ultimoId();
       this.auditar('Producto creado', `"${nombre}${variante ? ' ' + variante : ''}" a ${precio}`);
@@ -2183,21 +2198,123 @@ class BaseDatos {
     return this.obtenerOrden(id);
   }
 
-  // Arma órdenes de compra (una por proveedor) con el sugerido de compra.
-  // Cada producto va al último proveedor que se lo vendió; los demás quedan sin asignar.
+  // Lo que ya está pedido y no ha llegado (órdenes pendientes o parciales), por producto.
+  _pedidoPendiente(productoId) {
+    return this.uno(
+      `SELECT COALESCE(SUM(i.cantidad - i.recibido), 0) AS n FROM oc_items i JOIN ordenes_compra o ON o.id = i.oc_id
+       WHERE i.producto_id = ? AND o.estado IN ('pendiente', 'parcial') AND i.cantidad > i.recibido`,
+      [productoId]
+    ).n;
+  }
+
+  // Lista de compras por proveedor: lo que está en su stock mínimo o bajo él, menos lo que ya está pedido.
+  // Cada producto va a su proveedor habitual (ficha del producto) o, si no tiene, al último que se lo vendió.
   sugeridoPorProveedor() {
     const grupos = new Map();
     for (const p of this.sugeridoCompra()) {
-      const pp = this.uno(
-        `SELECT pp.proveedor_id, pp.costo, pv.nombre FROM proveedor_precios pp JOIN proveedores pv ON pv.id = pp.proveedor_id
-         WHERE pp.producto_id = ? AND pv.activo = 1 ORDER BY pp.fecha DESC LIMIT 1`,
-        [p.id]
-      );
+      const pendiente = this._pedidoPendiente(p.id);
+      const pedir = Math.max(0, Math.round((p.pedir - pendiente) * 1000) / 1000);
+      if (pedir <= 0) continue;
+      let pp = null;
+      if (p.proveedor_id) {
+        pp = this.uno(
+          `SELECT pv.id AS proveedor_id, pv.nombre, (SELECT costo FROM proveedor_precios WHERE proveedor_id = pv.id AND producto_id = ?) AS costo
+           FROM proveedores pv WHERE pv.id = ? AND pv.activo = 1`,
+          [p.id, p.proveedor_id]
+        );
+      }
+      if (!pp) {
+        pp = this.uno(
+          `SELECT pp.proveedor_id, pp.costo, pv.nombre FROM proveedor_precios pp JOIN proveedores pv ON pv.id = pp.proveedor_id
+           WHERE pp.producto_id = ? AND pv.activo = 1 ORDER BY pp.fecha DESC LIMIT 1`,
+          [p.id]
+        );
+      }
       const clave = pp ? pp.proveedor_id : 0;
       if (!grupos.has(clave)) grupos.set(clave, { proveedor_id: clave || null, proveedor: pp ? pp.nombre : '(sin proveedor)', items: [] });
-      grupos.get(clave).items.push({ ...p, costo: pp ? pp.costo : p.costo });
+      const costo = pp && pp.costo ? pp.costo : p.costo;
+      grupos.get(clave).items.push({ ...p, pedir, ya_pedido: pendiente, costo, costo_estimado: Math.round(pedir * costo) });
     }
-    return [...grupos.values()];
+    // Los productos sin proveedor quedan al final.
+    return [...grupos.values()].sort((x, y) => (x.proveedor_id ? 0 : 1) - (y.proveedor_id ? 0 : 1) || x.proveedor.localeCompare(y.proveedor));
+  }
+
+  // Lista de compras automática: crea una orden de compra pendiente por proveedor con lo que falta.
+  // No repite lo que ya está pedido. Los productos sin proveedor se informan para asignarlo.
+  crearPedidosAutomaticos({ bodega_id = null, usuario_id = null } = {}) {
+    const grupos = this.sugeridoPorProveedor();
+    const conProveedor = grupos.filter((g) => g.proveedor_id);
+    const sinProveedor = grupos.filter((g) => !g.proveedor_id).flatMap((g) => g.items);
+    const ordenes = this.transaccion(() => {
+      const creadas = conProveedor.map((g) =>
+        this.crearOrden({
+          proveedor_id: g.proveedor_id,
+          bodega_id,
+          usuario_id,
+          nota: 'Pedido automático según stock mínimo',
+          items: g.items.map((p) => ({ producto_id: p.id, cantidad: p.unidad === 'un' ? Math.ceil(p.pedir) : p.pedir, costo: p.costo })),
+        })
+      );
+      if (creadas.length) this.auditar('Pedidos automáticos', `${creadas.length} órdenes: ${creadas.map((o) => `OC-${o.id} ${o.proveedor}`).join(', ')}`, usuario_id);
+      return creadas;
+    });
+    return { ordenes, sinProveedor };
+  }
+
+  // Texto de una orden de compra para mandarla al proveedor (WhatsApp o correo).
+  textoOrden(id) {
+    const o = this.obtenerOrden(id);
+    const cfg = this.obtenerConfig();
+    const lineas = o.items
+      .filter((i) => i.cantidad > i.recibido)
+      .map((i) => `- ${i.nombre}${i.codigo ? ` (${i.codigo})` : ''}: ${Math.round((i.cantidad - i.recibido) * 1000) / 1000} ${i.unidad || 'un'}`);
+    return [
+      `Pedido de ${cfg.nombre_negocio || 'nuestro negocio'} (orden N° ${o.id}, ${o.fecha.slice(0, 10).split('-').reverse().join('-')})`,
+      '',
+      ...lineas,
+      '',
+      cfg.direccion ? `Entregar en: ${cfg.direccion}` : '',
+      'Gracias.',
+    ].filter((l, i, a) => l !== '' || (a[i - 1] !== '' && i > 0)).join('\n');
+  }
+
+  // Resumen del día para enviarlo al cerrar la caja: lo vendido y lo que falta reponer.
+  resumenDiario(cajaId = null) {
+    const fmt = (n) => '$' + Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const cfg = this.obtenerConfig();
+    const caja = cajaId ? this.uno('SELECT * FROM cajas WHERE id = ?', [cajaId]) : this.uno('SELECT * FROM cajas ORDER BY id DESC LIMIT 1');
+    const dia = (caja ? caja.cierre || caja.apertura : ahora()).slice(0, 10);
+    const d = this.ventasDelDia(dia);
+    const nombres = { efectivo: 'Efectivo', debito: 'Débito', credito: 'Crédito', transferencia: 'Transferencia', vale: 'Vales', cuenta: 'Fiado' };
+    const medios = Object.entries(d.porMedio).filter(([, v]) => v.total).map(([m, v]) => `  ${nombres[m] || m}: ${fmt(v.total)} (${v.cantidad})`);
+    const top = d.productos.slice(0, 5).map((p) => `  ${p.nombre}: ${Math.round(p.cantidad * 1000) / 1000}`);
+    const cajas = this.todos("SELECT id FROM cajas WHERE substr(COALESCE(cierre, apertura), 1, 10) = ? AND cierre IS NOT NULL ORDER BY id", [dia]);
+    const cierres = cajas.map((c) => {
+      const r = this.resumenCaja(c.id);
+      return `  Caja N° ${c.id} (${r.caja.nombre_cierre || 'sin usuario'}): ${fmt(r.totalVentas)}, diferencia ${r.diferencia === null ? '-' : fmt(r.diferencia)}`;
+    });
+    const grupos = this.sugeridoPorProveedor();
+    const reponer = grupos.flatMap((g) => [`  ${g.proveedor}:`, ...g.items.map((p) => `    - ${nombreCompleto(p)}: quedan ${Math.round(p.stock * 1000) / 1000}, pedir ${p.pedir}`)]);
+    const asunto = `${cfg.nombre_negocio || 'CajaLuz'}: resumen del ${dia.split('-').reverse().join('-')} - ${fmt(d.totalNeto)}`;
+    const texto = [
+      `Resumen del día ${dia.split('-').reverse().join('-')} - ${cfg.nombre_negocio || 'CajaLuz'}`,
+      '',
+      `Venta neta: ${fmt(d.totalNeto)} en ${d.cantidadVentas} ventas`,
+      `IVA incluido: ${fmt(d.iva.iva)}`,
+      ...medios,
+      d.anuladas.cantidad ? `Anuladas: ${d.anuladas.cantidad} (${fmt(d.anuladas.total)})` : '',
+      d.devoluciones.cantidad ? `Devoluciones: ${d.devoluciones.cantidad} (${fmt(d.devoluciones.total)})` : '',
+      '',
+      cierres.length ? 'Cierres de caja:' : '',
+      ...cierres,
+      '',
+      top.length ? 'Lo más vendido:' : '',
+      ...top,
+      '',
+      reponer.length ? 'Falta reponer:' : 'No hay productos bajo el stock mínimo.',
+      ...reponer,
+    ].filter((l, i, a) => l !== '' || (i > 0 && a[i - 1] !== '')).join('\n').trim();
+    return { dia, asunto, texto, totalNeto: d.totalNeto, porReponer: grupos.reduce((s, g) => s + g.items.length, 0) };
   }
 
   _productosVendidos(filtro, params) {

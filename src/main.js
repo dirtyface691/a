@@ -1,7 +1,7 @@
 'use strict';
 // Proceso principal de CajaLuz (Electron): ventana, base de datos, impresión y respaldos.
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, safeStorage } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { BaseDatos, tomarBloqueo } = require('./db');
@@ -185,13 +185,14 @@ const DEL_ADMIN = new Set([
   'listarPromociones', 'guardarPromocion',
   'guardarProveedor', 'fichaProveedor', 'crearOrden', 'cerrarOrden', 'sugeridoPorProveedor',
   'reporteAuditoria', 'reporteKardex', 'verificarIntegridad', 'repararIntegridad', 'desglosarIVA',
+  'crearPedidosAutomaticos', 'textoOrden', 'resumenDiario',
 ]);
 const PERMISOS = { admin: DEL_ADMIN, cajero: DEL_CAJERO, bodeguero: DEL_BODEGUERO };
 
 // Operaciones que quedan registradas con el usuario que las hizo (su primer argumento es un objeto).
 const CON_USUARIO = new Set([
   'entradaMercaderia', 'ajustarStock', 'trasladar', 'registrarMerma', 'iniciarToma',
-  'movimientoCaja', 'crearOrden', 'recibirOrden',
+  'movimientoCaja', 'crearOrden', 'recibirOrden', 'crearPedidosAutomaticos',
 ]);
 
 function exigirRol(...roles) {
@@ -227,6 +228,15 @@ function hoy() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+// La clave del correo nunca sale hacia la pantalla ni se puede escribir desde ella.
+function sinSecretos(valor) {
+  if (valor && typeof valor === 'object' && 'smtp_clave_cifrada' in valor) {
+    const { smtp_clave_cifrada: c, ...resto } = valor;
+    return { ...resto, smtp_clave_guardada: c ? '1' : '0' };
+  }
+  return valor;
+}
+
 function responder(fn) {
   // Lo que se haga en esta llamada queda en la auditoría a nombre del usuario que ingresó.
   if (bd) bd.usuarioActual = sesion ? sesion.id : null;
@@ -246,6 +256,8 @@ ipcMain.handle('bd', (_e, metodo, args = []) =>
   responder(() => {
     exigirSesion();
     if (!PERMISOS[sesion.rol] || !PERMISOS[sesion.rol].has(metodo)) throw new Error('Su usuario no tiene permiso para esto');
+    if (metodo === 'guardarConfig' && args[0] && 'smtp_clave_cifrada' in args[0]) throw new Error('La clave del correo se guarda con su propio botón');
+    if (metodo === 'obtenerConfig' || metodo === 'guardarConfig') return sinSecretos(bd[metodo](...args));
     if (CON_USUARIO.has(metodo)) args = [{ ...(args[0] || {}), usuario_id: sesion.id }, ...args.slice(1)];
     if (metodo === 'cerrarToma') args = [args[0], { usuario_id: sesion.id }];
     if (esAdmin()) return bd[metodo](...args);
@@ -390,8 +402,42 @@ ipcMain.handle('devolver', (_e, datos, pinAdmin) =>
   })
 );
 
-ipcMain.handle('cerrarCaja', (_e, datos) =>
-  responder(() => {
+// ---------- resumen diario por correo y WhatsApp ----------
+function claveCorreo() {
+  const c = bd.obtenerConfig().smtp_clave_cifrada;
+  if (!c) return '';
+  return safeStorage.decryptString(Buffer.from(c, 'base64'));
+}
+
+async function enviarCorreo(asunto, texto) {
+  const cfg = bd.obtenerConfig();
+  const destino = String(cfg.correo_destino || '').trim();
+  if (!destino) throw new Error('Falta el correo de destino');
+  if (!cfg.smtp_servidor || !cfg.smtp_usuario) throw new Error('Falta configurar el servidor de correo');
+  const nodemailer = require('nodemailer');
+  const puerto = Number(cfg.smtp_puerto) || 465;
+  const t = nodemailer.createTransport({
+    host: cfg.smtp_servidor.trim(),
+    port: puerto,
+    secure: puerto === 465,
+    auth: { user: cfg.smtp_usuario.trim(), pass: claveCorreo() },
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 20000,
+  });
+  await t.sendMail({ from: `"CajaLuz" <${cfg.smtp_usuario.trim()}>`, to: destino, subject: asunto, text: texto });
+  return destino;
+}
+
+// Solo números de teléfono: 56912345678. Abre WhatsApp (app o web) con el mensaje escrito; la persona toca Enviar.
+function abrirWhatsApp(numero, texto) {
+  const n = String(numero || '').replace(/\D/g, '');
+  if (n.length < 8 || n.length > 15) throw new Error('Número de WhatsApp no válido (ej.: 56912345678)');
+  return shell.openExternal(`https://wa.me/${n}?text=${encodeURIComponent(String(texto || '').slice(0, 3500))}`);
+}
+
+ipcMain.handle('cerrarCaja', async (_e, datos) => {
+  const r = responder(() => {
     exigirRol('admin', 'cajero');
     const resumen = bd.cerrarCaja({ ...datos, usuario_id: sesion.id });
     let respaldo = null;
@@ -400,9 +446,77 @@ ipcMain.handle('cerrarCaja', (_e, datos) =>
     } catch (e) {
       respaldo = `ERROR: ${e.message}`;
     }
-    return { resumen, respaldo };
+    return { resumen, respaldo, diario: bd.resumenDiario(resumen.caja.id) };
+  });
+  if (!r.ok) return r;
+  // El cierre ya quedó guardado: lo que sigue es aviso, nunca deshace el cierre.
+  const cfg = bd.obtenerConfig();
+  const { diario } = r.valor;
+  if (cfg.enviar_resumen_correo === '1') {
+    try {
+      const a = await enviarCorreo(diario.asunto, diario.texto);
+      r.valor.correo = `Resumen enviado a ${a}`;
+      bd.registrarAuditoria('Resumen enviado por correo', `${diario.asunto} -> ${a}`);
+    } catch (e) {
+      r.valor.correo = `ERROR: no se envió el correo (${e.message})`;
+      registrarError('correo', e);
+    }
+  }
+  if (cfg.abrir_whatsapp_al_cerrar === '1' && cfg.whatsapp_resumen) {
+    try {
+      await abrirWhatsApp(cfg.whatsapp_resumen, diario.texto);
+      r.valor.whatsapp = 'Se abrió WhatsApp con el resumen: toque Enviar';
+    } catch (e) {
+      r.valor.whatsapp = `ERROR: ${e.message}`;
+    }
+  }
+  r.valor.diario = { asunto: diario.asunto, texto: diario.texto };
+  return r;
+});
+
+ipcMain.handle('guardarClaveCorreo', (_e, clave) =>
+  responder(() => {
+    exigirRol('admin');
+    const t = String(clave || '');
+    if (!t) return bd.guardarConfig({ smtp_clave_cifrada: '' }) && 'borrada';
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows no permite guardar la clave cifrada en este equipo');
+    bd.guardarConfig({ smtp_clave_cifrada: safeStorage.encryptString(t).toString('base64') });
+    return 'guardada';
   })
 );
+
+ipcMain.handle('probarCorreo', async () => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
+  try {
+    const d = bd.resumenDiario();
+    const a = await enviarCorreo(`[Prueba] ${d.asunto}`, `Este es un correo de prueba de CajaLuz.\n\n${d.texto}`);
+    return { ok: true, valor: a };
+  } catch (e) {
+    return { ok: false, error: `No se pudo enviar: ${e.message}` };
+  }
+});
+
+// WhatsApp: el resumen del día (al número de Configuración) o un pedido (al teléfono del proveedor).
+ipcMain.handle('whatsapp', async (_e, tipo, id) => {
+  if (!sesion) return { ok: false, error: 'Debe ingresar con su usuario' };
+  try {
+    if (tipo === 'resumen') {
+      exigirRol('admin', 'cajero');
+      const cfg = bd.obtenerConfig();
+      if (!cfg.whatsapp_resumen) throw new Error('Configure el número de WhatsApp en Configuración');
+      await abrirWhatsApp(cfg.whatsapp_resumen, bd.resumenDiario(id || null).texto);
+    } else if (tipo === 'orden') {
+      exigirRol('admin');
+      const o = bd.obtenerOrden(Number(id));
+      const pv = bd.uno('SELECT telefono FROM proveedores WHERE id = ?', [o.proveedor_id]);
+      if (!pv || !pv.telefono) throw new Error('El proveedor no tiene teléfono');
+      await abrirWhatsApp(pv.telefono, bd.textoOrden(o.id));
+    } else throw new Error('Opción no válida');
+    return { ok: true, valor: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
 
 ipcMain.handle('respaldarAhora', async () => {
   if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };

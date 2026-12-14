@@ -990,8 +990,10 @@ async function abrirProducto(id) {
   const form = $('#prod-form');
   form.reset();
   $('#prod-error').textContent = '';
-  const cats = await llamar('categorias');
+  const [cats, provs] = await Promise.all([llamar('categorias'), llamar('listarProveedores')]);
   $('#lista-categorias').innerHTML = cats.map((c) => `<option value="${esc(c)}">`).join('');
+  $('#prod-proveedor').innerHTML = '<option value="">(Sin proveedor fijo: el último que lo vendió)</option>' +
+    provs.map((v) => `<option value="${v.id}">${esc(v.nombre)}</option>`).join('');
   let p = { id: '', codigo: '', nombre: '', categoria: '', costo: 0, precio: 0, stock: 0, stock_minimo: 0, activo: 1,
     variante: '', unidad: 'un', stock_maximo: 0, vence: '' };
   if (id) p = await llamar('productoPorId', id);
@@ -1009,6 +1011,7 @@ async function abrirProducto(id) {
   form.variante.value = p.variante || '';
   form.unidad.value = p.unidad || 'un';
   form.vence.value = p.vence || '';
+  form.proveedor_id.value = p.proveedor_id || '';
   form.activo.checked = !!p.activo;
   $('#prod-titulo').textContent = id ? 'Editar producto' : 'Nuevo producto';
   actualizarMargen();
@@ -1048,6 +1051,7 @@ $('#prod-form').addEventListener('submit', async (e) => {
       variante: form.variante.value,
       unidad: form.unidad.value,
       vence: form.vence.value || null,
+      proveedor_id: form.proveedor_id.value ? Number(form.proveedor_id.value) : null,
       activo: form.activo.checked,
     });
     $('#dlg-producto').close();
@@ -1815,15 +1819,34 @@ async function dibujarCaja() {
       if (!confirm(`¿Cerrar la caja?\n\nEfectivo esperado: ${pesos(r.efectivoEsperado)}\nEfectivo contado: ${pesos(contado)}\nDiferencia: ${pesos(d)}`)) return;
       const res = await window.caja.cerrarCaja({ efectivo_contado: contado, notas: $('#c-notas').value });
       if (!res.ok) return error(res.error);
-      const { resumen, respaldo } = res.valor;
+      const { resumen, respaldo, diario, correo, whatsapp } = res.valor;
       await imprimir(documentoCierre(resumen, config));
       if (respaldo && respaldo.startsWith('ERROR')) aviso(`Caja cerrada, pero el respaldo falló: ${respaldo}`, 'error');
       else aviso('Caja cerrada y respaldo guardado', 'ok');
       dibujarCaja();
+      mostrarResumenDiario(diario, resumen.caja.id, [correo, whatsapp].filter(Boolean));
     });
   }
   $('#c-anteriores').hidden = !esAdmin();
   if (esAdmin()) await dibujarHistorial();
+}
+
+// Resumen del día al cerrar: se puede reenviar por WhatsApp o copiar.
+function mostrarResumenDiario(diario, cajaId, estados = []) {
+  if (!diario) return;
+  mostrarDetalle(
+    `<h2>Resumen del día</h2>
+     ${estados.map((t) => `<p class="${t.startsWith('ERROR') ? 'integridad-mal' : 'integridad-ok'}">${esc(t)}</p>`).join('')}
+     <pre class="resumen-diario">${esc(diario.texto)}</pre>`,
+    [
+      { texto: 'Copiar', accion: async () => { await navigator.clipboard.writeText(diario.texto); aviso('Resumen copiado', 'ok'); return true; } },
+      { texto: 'Enviar por WhatsApp', clase: 'primario', accion: async () => {
+          const r = await window.caja.whatsapp('resumen', cajaId);
+          if (!r.ok) error(r.error);
+          return true;
+        } },
+    ]
+  );
 }
 
 async function dibujarHistorial() {
@@ -2240,6 +2263,13 @@ async function verOrden(id) {
      ${o.recepciones.length ? `<p class="ayuda">Recepciones: ${o.recepciones.map((r) => `${fechaHora(r.fecha)}${r.referencia ? ` (${esc(r.referencia)})` : ''}`).join(' · ')}</p>` : ''}`,
     [
       { texto: 'Imprimir', accion: () => (imprimir(documentoOrden(o, config)), true) },
+      ...(abierta && esAdmin()
+        ? [{ texto: 'Enviar por WhatsApp', accion: async () => {
+            const r = await window.caja.whatsapp('orden', o.id);
+            if (!r.ok) error(r.error);
+            return true;
+          } }]
+        : []),
       ...(abierta && esAdmin() && o.estado === 'pendiente'
         ? [{ texto: 'Anular orden', clase: 'peligro', accion: async () => {
             if (!confirm('¿Anular la orden?')) return true;
@@ -2379,6 +2409,42 @@ async function fichaProveedor(id) {
 $('#oc-estado').addEventListener('change', () => dibujarOrdenes().catch(error));
 $('#oc-nueva').addEventListener('click', () => nuevaOrden().catch(error));
 $('#oc-sugerido').addEventListener('click', () => ordenesDesdeSugerido().catch(error));
+$('#oc-automatico').addEventListener('click', async () => {
+  try {
+    const grupos = await llamar('sugeridoPorProveedor');
+    if (!grupos.length) return aviso('No falta nada: no hay productos bajo su stock mínimo (o ya están pedidos)', 'ok');
+    const con = grupos.filter((g) => g.proveedor_id);
+    const sin = grupos.filter((g) => !g.proveedor_id).flatMap((g) => g.items);
+    if (con.length && !confirm(`Se crearán ${con.length} órdenes de compra pendientes (una por proveedor):\n\n${con.map((g) => `• ${g.proveedor}: ${g.items.length} productos, ${pesos(g.items.reduce((s, p) => s + p.costo_estimado, 0))}`).join('\n')}\n\nPodrá revisarlas, cambiarlas o anularlas antes de enviarlas.`)) return;
+    const r = con.length ? await llamar('crearPedidosAutomaticos', {}) : { ordenes: [], sinProveedor: sin };
+    dibujarOrdenes();
+    mostrarDetalle(
+      `<h2>Lista de compras</h2>
+       ${r.ordenes.length ? `<p class="integridad-ok">Se crearon ${r.ordenes.length} órdenes pendientes.</p>` : ''}
+       ${r.ordenes.map((o) => `<div class="grupo-sugerido"><div class="acciones"><h3>OC N° ${o.id} · ${esc(o.proveedor)}</h3><span class="espacio"></span>
+          <span class="ayuda">${o.items.length} productos · ${pesos(o.total)}</span>
+          <button class="mini" data-ver-oc="${o.id}">Ver o imprimir</button>
+          <button class="mini primario" data-wa-oc="${o.id}">WhatsApp</button></div>
+          <p class="ayuda">${o.items.map((i) => `${esc(i.nombre)} (${cantidad(i.cantidad)})`).join(' · ')}</p></div>`).join('')}
+       ${r.sinProveedor.length ? `<h3>Sin proveedor asignado</h3><p class="ayuda">Asígneles un proveedor en Productos → Editar (Proveedor habitual):
+          ${r.sinProveedor.map((p) => `${esc(nombreProducto(p))} (pedir ${cantidad(p.pedir)})`).join(' · ')}</p>` : ''}`
+    );
+    $('#det-contenido').onclick = async (e) => {
+      const v = e.target.closest('[data-ver-oc]');
+      const w = e.target.closest('[data-wa-oc]');
+      if (v) {
+        $('#dlg-detalle').close();
+        verOrden(Number(v.dataset.verOc)).catch(error);
+      }
+      if (w) {
+        const res = await window.caja.whatsapp('orden', Number(w.dataset.waOc));
+        if (!res.ok) error(res.error);
+      }
+    };
+  } catch (err) {
+    error(err);
+  }
+});
 $('#oc-tabla').addEventListener('click', (e) => {
   const b = e.target.closest('[data-oc]');
   if (b) verOrden(Number(b.dataset.oc)).catch(error);
@@ -2687,7 +2753,7 @@ alMostrar.reportes = async () => {
 // ------------------------------------------------------------------
 // CONFIGURACIÓN
 // ------------------------------------------------------------------
-const CASILLAS = ['imprimir_al_vender', 'imprimir_sin_preguntar', 'permitir_stock_negativo'];
+const CASILLAS = ['imprimir_al_vender', 'imprimir_sin_preguntar', 'permitir_stock_negativo', 'enviar_resumen_correo', 'abrir_whatsapp_al_cerrar'];
 
 alMostrar.config = async () => {
   await cargarConfig();
@@ -2713,6 +2779,8 @@ alMostrar.config = async () => {
   $('#cfg-archivo').textContent = info.archivoDatos;
   $('#cfg-respaldos').textContent = info.carpetaRespaldos;
   $('#cfg-version').textContent = `CajaLuz versión ${info.version}`;
+  $('#cfg-smtp-clave').value = '';
+  $('#cfg-smtp-clave').placeholder = config.smtp_clave_guardada === '1' ? 'Guardada (escriba para cambiarla)' : 'Sin clave';
 };
 
 $('#cfg-form').addEventListener('submit', async (e) => {
@@ -2723,13 +2791,27 @@ $('#cfg-form').addEventListener('submit', async (e) => {
     valores[el.name] = CASILLAS.includes(el.name) ? (el.checked ? '1' : '0') : el.value;
   }
   try {
+    const clave = $('#cfg-smtp-clave').value;
+    if (clave) {
+      await pedir(window.caja.guardarClaveCorreo, clave);
+      $('#cfg-smtp-clave').value = '';
+    }
     config = await llamar('guardarConfig', valores);
+    $('#cfg-smtp-clave').placeholder = config.smtp_clave_guardada === '1' ? 'Guardada (escriba para cambiarla)' : 'Sin clave';
     aviso('Configuración guardada', 'ok');
   } catch (err) {
     error(err);
   }
 });
 $('#cfg-abrir').addEventListener('click', () => window.caja.abrirCarpetaDatos());
+$('#cfg-probar-correo').addEventListener('click', async (e) => {
+  e.target.disabled = true;
+  aviso('Enviando correo de prueba… (guarde antes la configuración)');
+  const r = await window.caja.probarCorreo();
+  e.target.disabled = false;
+  if (r.ok) aviso(`Correo de prueba enviado a ${r.valor}`, 'ok');
+  else error(r.error);
+});
 $('#cfg-revisar').addEventListener('click', async () => {
   try {
     const r = await llamar('repararIntegridad');

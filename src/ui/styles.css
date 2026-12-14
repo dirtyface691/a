@@ -421,3 +421,5 @@ dialog::backdrop { background: rgba(13, 21, 38, .5); backdrop-filter: blur(2px);
 .teclado button { border-radius: 12px; background: #f4f6fa; border-color: transparent; }
 .teclado button:hover { background: #e7ecf4; }
 .teclado button.primario { background: var(--acento); color: #fff; }
+
+.resumen-diario { white-space: pre-wrap; background: #f7f9fc; border: 1px solid var(--borde); border-radius: 10px; padding: 12px 14px; max-height: 50vh; overflow: auto; font-family: Consolas, "Cascadia Mono", monospace; font-size: .85rem; }

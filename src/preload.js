@@ -24,4 +24,7 @@ contextBridge.exposeInMainWorld('caja', {
   exportarCSV: (nombre, texto) => ipcRenderer.invoke('exportarCSV', nombre, texto),
   importarCSV: () => ipcRenderer.invoke('importarCSV'),
   estadoDatos: () => ipcRenderer.invoke('estadoDatos'),
+  guardarClaveCorreo: (clave) => ipcRenderer.invoke('guardarClaveCorreo', clave),
+  probarCorreo: () => ipcRenderer.invoke('probarCorreo'),
+  whatsapp: (tipo, id) => ipcRenderer.invoke('whatsapp', tipo, id),
 });

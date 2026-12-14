@@ -752,3 +752,69 @@ test('recepción de compra rechaza cantidades o costos negativos', async () => {
   assert.throws(() => bd.recibirOrden({ oc_id: o.id, items: [{ producto_id: p.id, cantidad: 2, costo: -5 }] }), /negativo/);
   assert.strictEqual(bd.productoPorId(p.id).stock, 0, 'no quedó nada a medias');
 });
+
+// ---------- lista de compras automática y resumen diario (2.2) ----------
+
+test('pedidos automáticos: una orden por proveedor, sin repetir lo ya pedido, y aviso de productos sin proveedor', async () => {
+  const { bd } = await nueva();
+  const bebidas = bd.guardarProveedor({ nombre: 'Bebidas SA', telefono: '+56911112222' });
+  const pan = bd.guardarProveedor({ nombre: 'Panadería' });
+  const coca = bd.guardarProducto({ nombre: 'COCA COLA 1.5L', precio: 2190, costo: 1500, stock: 2, stock_minimo: 6, stock_maximo: 24, proveedor_id: bebidas.id });
+  const agua = bd.guardarProducto({ nombre: 'VITAL 1.5L', precio: 1300, costo: 930, stock: 0, stock_minimo: 4, proveedor_id: bebidas.id });
+  const hall = bd.guardarProducto({ nombre: 'HALLULLA', precio: 2990, costo: 1700, unidad: 'kg', stock: 1.5, stock_minimo: 5, proveedor_id: pan.id });
+  const sin = bd.guardarProducto({ nombre: 'HIELO', precio: 1500, costo: 700, stock: 0, stock_minimo: 3 });
+  bd.guardarProducto({ nombre: 'TIENE STOCK', precio: 100, stock: 50, stock_minimo: 3, proveedor_id: bebidas.id });
+
+  const r = bd.crearPedidosAutomaticos({});
+  assert.strictEqual(r.ordenes.length, 2);
+  const ocBebidas = r.ordenes.find((o) => o.proveedor === 'Bebidas SA');
+  assert.deepStrictEqual(ocBebidas.items.map((i) => [i.producto_id, i.cantidad]).sort(), [[coca.id, 22], [agua.id, 8]].sort());
+  assert.strictEqual(r.ordenes.find((o) => o.proveedor === 'Panadería').items[0].cantidad, 8.5);
+  assert.deepStrictEqual(r.sinProveedor.map((p) => p.id), [sin.id]);
+  void hall;
+
+  // Lo pedido no se vuelve a pedir mientras no llegue.
+  const otra = bd.crearPedidosAutomaticos({});
+  assert.strictEqual(otra.ordenes.length, 0);
+  // Llega la mitad de la Coca-Cola: sigue pedida la otra mitad, no se repite.
+  bd.recibirOrden({ oc_id: ocBebidas.id, items: [{ producto_id: coca.id, cantidad: 11 }] });
+  assert.strictEqual(bd.crearPedidosAutomaticos({}).ordenes.length, 0);
+
+  const texto = bd.textoOrden(ocBebidas.id);
+  assert.match(texto, /orden N° \d+/);
+  assert.match(texto, /COCA COLA 1.5L: 11 un/);
+  assert.match(texto, /VITAL 1.5L: 8 un/);
+  assert.ok(bd.reporteAuditoria('2000-01-01', '2999-12-31', 'Pedidos automáticos').length >= 1);
+});
+
+test('el proveedor habitual del producto manda sobre el último que lo vendió', async () => {
+  const { bd } = await nueva();
+  const a = bd.guardarProveedor({ nombre: 'A' });
+  const b = bd.guardarProveedor({ nombre: 'B' });
+  const p = bd.guardarProducto({ nombre: 'X', precio: 100, costo: 50, stock: 0, stock_minimo: 2 });
+  const o = bd.crearOrden({ proveedor_id: a.id, items: [{ producto_id: p.id, cantidad: 1 }] });
+  bd.recibirOrden({ oc_id: o.id, items: [{ producto_id: p.id, cantidad: 1 }] });
+  assert.strictEqual(bd.sugeridoPorProveedor()[0].proveedor, 'A');
+  bd.guardarProducto({ ...bd.productoPorId(p.id), proveedor_id: b.id });
+  assert.strictEqual(bd.sugeridoPorProveedor()[0].proveedor, 'B');
+  assert.throws(() => bd.guardarProducto({ nombre: 'Y', precio: 1, proveedor_id: 999 }), /Proveedor no encontrado/);
+});
+
+test('resumen diario al cerrar la caja: ventas, medios, cierre y lo que falta reponer', async () => {
+  const { bd } = await nueva();
+  const pv = bd.guardarProveedor({ nombre: 'Bebidas SA' });
+  const p = bd.guardarProducto({ nombre: 'COCA COLA 1.5L', precio: 2190, costo: 1500, stock: 7, stock_minimo: 6, proveedor_id: pv.id });
+  bd.guardarConfig({ nombre_negocio: 'Minimarket Luz' });
+  const caja = bd.abrirCaja(10000);
+  bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 2 }], medio_pago: 'efectivo', pago_con: 5000 });
+  bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 1 }], medio_pago: 'debito' });
+  bd.cerrarCaja({ efectivo_contado: 14380 });
+  const r = bd.resumenDiario(caja.id);
+  assert.match(r.asunto, /Minimarket Luz: resumen del .* \$6\.570/);
+  assert.match(r.texto, /Venta neta: \$6\.570 en 2 ventas/);
+  assert.match(r.texto, /Efectivo: \$4\.380 \(1\)/);
+  assert.match(r.texto, /Débito: \$2\.190 \(1\)/);
+  assert.match(r.texto, /Caja N° \d+ .*diferencia \$0/);
+  assert.match(r.texto, /Falta reponer:\n  Bebidas SA:\n    - COCA COLA 1.5L: quedan 4, pedir 8/);
+  assert.strictEqual(r.porReponer, 1);
+});

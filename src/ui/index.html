@@ -396,7 +396,8 @@
             <option value="">Todas</option>
           </select>
           <span class="espacio"></span>
-          <button id="oc-sugerido" class="secundario" data-roles="admin">Crear desde el sugerido de compra</button>
+          <button id="oc-automatico" class="primario" data-roles="admin" title="Crea una orden por proveedor con lo que está bajo el stock mínimo">Lista de compras automática</button>
+          <button id="oc-sugerido" class="secundario" data-roles="admin">Revisar el sugerido por proveedor</button>
           <button id="oc-nueva" class="primario" data-roles="admin">Nueva orden</button>
         </div>
         <div class="tabla-contenedor">
@@ -492,6 +493,23 @@
               <option value="promedio">Costo promedio ponderado (recomendado)</option>
               <option value="ultimo">Costo de la última compra</option>
             </select></label>
+          <h2>Resumen diario al cerrar la caja</h2>
+          <p class="ayuda">Al cerrar la caja se arma un resumen con lo vendido y lo que falta reponer, por proveedor.</p>
+          <label class="check"><input name="enviar_resumen_correo" type="checkbox"> Enviarlo por correo automáticamente</label>
+          <label>Correo que recibe el resumen <input name="correo_destino" type="email" placeholder="dueño@gmail.com"></label>
+          <div class="fila">
+            <label>Servidor de correo (SMTP) <input name="smtp_servidor" type="text" placeholder="smtp.gmail.com"></label>
+            <label>Puerto <input name="smtp_puerto" type="number" min="1" max="65535" placeholder="465"></label>
+          </div>
+          <div class="fila">
+            <label>Correo que envía <input name="smtp_usuario" type="text" placeholder="minegocio@gmail.com"></label>
+            <label>Clave de aplicación <input id="cfg-smtp-clave" type="password" autocomplete="new-password" placeholder="Sin cambios"></label>
+          </div>
+          <p class="ayuda" id="cfg-smtp-estado">Con Gmail: servidor smtp.gmail.com, puerto 465 y una "contraseña de aplicación"
+            (cuenta de Google → Seguridad → Verificación en 2 pasos → Contraseñas de aplicaciones). La clave se guarda cifrada en este computador.</p>
+          <div class="pie-acciones"><button type="button" id="cfg-probar-correo" class="secundario">Enviar correo de prueba</button></div>
+          <label>WhatsApp que recibe el resumen (con código de país) <input name="whatsapp_resumen" type="tel" placeholder="56912345678"></label>
+          <label class="check"><input name="abrir_whatsapp_al_cerrar" type="checkbox"> Abrir WhatsApp con el resumen al cerrar la caja (luego se toca Enviar)</label>
           <h2>Impuestos</h2>
           <label>Tasa de IVA incluida en los precios (%) <input name="tasa_iva" type="number" min="0" max="50" step="0.1"></label>
           <div class="pie-acciones"><button type="submit" class="primario">Guardar configuración</button></div>
@@ -563,6 +581,7 @@
         <label>Stock máximo (hasta dónde reponer) <input name="stock_maximo" type="text" inputmode="decimal"></label>
         <label>Próximo vencimiento <input name="vence" type="date"></label>
       </div>
+      <label>Proveedor habitual (para la lista de compras automática) <select name="proveedor_id" id="prod-proveedor"></select></label>
       <label class="check"><input name="activo" type="checkbox" checked> Activo (se puede vender)</label>
       <p id="prod-margen" class="ayuda"></p>
       <p id="prod-error" class="error"></p>

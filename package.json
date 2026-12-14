@@ -1,7 +1,7 @@
 {
   "name": "caja-luz",
   "productName": "CajaLuz",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "description": "Punto de venta para el negocio: ventas, stock, cierre de caja y reportes",
   "main": "src/main.js",
   "scripts": {
@@ -11,6 +11,7 @@
     "build:instalador": "npm run build:win && node instalador/armar.js"
   },
   "dependencies": {
+    "nodemailer": "^10.6.7",
     "sql.js": "^1.17.0"
   },
   "devDependencies": {
