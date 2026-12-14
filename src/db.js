@@ -414,6 +414,33 @@ class BaseDatos {
     return bd;
   }
 
+  // Revisa que un archivo sea un respaldo de CajaLuz antes de restaurarlo, sin modificarlo.
+  static async revisarRespaldo(archivo) {
+    const SQL = await initSqlJs({
+      locateFile: (f) => path.join(path.dirname(require.resolve('sql.js')), f),
+    });
+    let db;
+    try {
+      db = new SQL.Database(fs.readFileSync(archivo));
+      const tablas = db.exec("SELECT name FROM sqlite_master WHERE type = 'table'");
+      const nombres = new Set(tablas.length ? tablas[0].values.map((v) => v[0]) : []);
+      if (!['productos', 'ventas', 'config'].every((t) => nombres.has(t))) throw new Error('falta información');
+      const uno = (sql) => {
+        const r = db.exec(sql);
+        return r.length ? r[0].values[0][0] : null;
+      };
+      return {
+        productos: uno('SELECT COUNT(*) FROM productos'),
+        ventas: uno('SELECT COUNT(*) FROM ventas'),
+        ultimaVenta: uno('SELECT MAX(fecha) FROM ventas'),
+      };
+    } catch (e) {
+      throw new Error('El archivo elegido no es un respaldo de CajaLuz o está dañado');
+    } finally {
+      if (db) db.close();
+    }
+  }
+
   constructor(db, archivo) {
     this.db = db;
     this.archivo = archivo;

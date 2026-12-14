@@ -544,3 +544,15 @@ test('reportes: ranking con no vendidos, margen, rotación y cajeros', async () 
   assert.strictEqual(bd.reporteVentasPorCajero(hoy, hoy)[0].ventas, 2);
   assert.strictEqual(bd.reporteVentasPorPeriodo(hoy, hoy, 'mes')[0].total, 13000);
 });
+
+test('revisarRespaldo reconoce un respaldo y rechaza otros archivos', async () => {
+  const { bd, archivo } = await nueva();
+  bd.guardarProducto({ nombre: 'Pan', precio: 100, stock: 5 });
+  bd.guardar();
+  const info = await BaseDatos.revisarRespaldo(archivo);
+  assert.strictEqual(info.productos, 1);
+  assert.strictEqual(info.ventas, 0);
+  const otro = path.join(path.dirname(archivo), 'otro.db');
+  fs.writeFileSync(otro, 'no es una base de datos');
+  await assert.rejects(BaseDatos.revisarRespaldo(otro), /no es un respaldo/);
+});

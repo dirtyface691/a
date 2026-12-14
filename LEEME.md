@@ -1,16 +1,20 @@
 # CajaLuz: punto de venta
 
 Programa de escritorio para Windows con ventas, stock, cierre de caja y reportes.
-Primera versión (1.0.0), hecha para **probarla en otro computador** antes de usarla en la caja.
+Versión 2.0.0.
 
-## Instalar en el computador de pruebas
+## Instalar
 
-1. Copie `CajaLuz-windows.zip` al computador de pruebas (por ejemplo, con un pendrive).
-2. Haga clic derecho sobre el archivo, elija **Extraer todo…** y extraiga en `C:\CajaLuz`.
-3. Abra la carpeta `C:\CajaLuz\CajaLuz-win32-x64` y haga doble clic en **CajaLuz.exe**.
-4. Si Windows muestra "Windows protegió su PC", haga clic en **Más información → Ejecutar de todas formas**.
+1. Copie `CajaLuz-Instalador-2.0.0.exe` al computador (por ejemplo, con un pendrive) y haga doble clic.
+2. Si Windows muestra "Windows protegió su PC", haga clic en **Más información → Ejecutar de todas formas**.
    El aviso sale porque el programa no tiene firma digital comprada.
-5. Para crear un acceso directo: clic derecho en `CajaLuz.exe` → **Mostrar más opciones → Enviar a → Escritorio**.
+3. Siga los pasos (Siguiente → Instalar → Terminar). No pide clave de administrador.
+   Se instala en `%LOCALAPPDATA%\Programs\CajaLuz` y crea accesos directos en el escritorio y en el menú Inicio.
+4. Para actualizar a una versión nueva, cierre CajaLuz y ejecute el instalador nuevo: los datos se mantienen.
+5. Para desinstalar: menú Inicio → CajaLuz → **Desinstalar CajaLuz** (o Configuración de Windows → Aplicaciones).
+   Los datos y respaldos de `Documentos\CajaLuz` no se borran.
+
+También se puede usar sin instalar: extraiga `CajaLuz-windows.zip` y abra `CajaLuz.exe`.
 
 No requiere instalar MySQL, Java ni nada más. Tampoco toca Openbravo.
 
@@ -25,8 +29,9 @@ No requiere instalar MySQL, Java ni nada más. Tampoco toca Openbravo.
   (por ejemplo, un disco externo o una carpeta de OneDrive) donde se copia cada respaldo.
 - **Una vez por semana:** Configuración → **Respaldar en pendrive…**.
 
-Para recuperar un respaldo: cierre CajaLuz, copie el respaldo elegido a `Documentos\CajaLuz`
-y cámbiele el nombre a `caja.db`. Antes, guarde el `caja.db` actual con otro nombre por si acaso.
+Para recuperar un respaldo: Configuración → **Restaurar un respaldo…** (solo administrador). Elija el archivo,
+revise la fecha de la última venta que muestra y confirme. Antes de reemplazar, el programa guarda una copia de los
+datos actuales (`..._antes-de-restaurar.db`), así que se puede volver atrás restaurando esa copia.
 
 ## Primer uso
 
@@ -103,3 +108,5 @@ Anote todo lo que falte o moleste. Con eso se prepara la versión siguiente.
 - Probar: `npm install` y luego `npm test` (30 pruebas de las reglas del negocio).
 - Ejecutar en desarrollo: `npm start`. Para usar datos de prueba aparte: variable `CAJALUZ_DATOS=C:\carpeta`.
 - Generar la versión para Windows: `npm run build:win` (queda en `dist/`).
+- Generar el instalador: `npm run build:instalador` (necesita NSIS: `apt install nsis` en Linux o el instalador de
+  nsis.sourceforge.io en Windows). Queda en `dist/CajaLuz-Instalador-<versión>.exe`. Ícono en `recursos/`.

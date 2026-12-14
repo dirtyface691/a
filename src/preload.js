@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('caja', {
   anularVenta: (id, motivo, pinAdmin) => ipcRenderer.invoke('anularVenta', id, motivo, pinAdmin),
   cerrarCaja: (datos) => ipcRenderer.invoke('cerrarCaja', datos),
   respaldarAhora: () => ipcRenderer.invoke('respaldarAhora'),
+  restaurarRespaldo: () => ipcRenderer.invoke('restaurarRespaldo'),
   abrirCarpetaDatos: () => ipcRenderer.invoke('abrirCarpetaDatos'),
   info: () => ipcRenderer.invoke('info'),
   impresoras: () => ipcRenderer.invoke('impresoras'),

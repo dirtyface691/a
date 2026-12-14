@@ -335,6 +335,71 @@ ipcMain.handle('respaldarAhora', async () => {
   return responder(() => respaldar('manual', r.filePaths[0]));
 });
 
+// Restaurar un respaldo: reemplaza los datos actuales por los del respaldo elegido.
+// Antes guarda una copia de los datos actuales, para poder volver atrás.
+ipcMain.handle('restaurarRespaldo', async () => {
+  if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
+  const r = await dialog.showOpenDialog(ventana, {
+    title: 'Elija el respaldo que quiere recuperar',
+    defaultPath: carpetaRespaldos(),
+    filters: [{ name: 'Respaldos de CajaLuz', extensions: ['db'] }],
+    properties: ['openFile'],
+  });
+  if (r.canceled || !r.filePaths[0]) return { ok: false, error: 'cancelado' };
+  const elegido = r.filePaths[0];
+  if (path.resolve(elegido) === path.resolve(bd.archivo)) {
+    return { ok: false, error: 'Ese es el archivo de datos actual. Elija un respaldo.' };
+  }
+  let info;
+  try {
+    info = await BaseDatos.revisarRespaldo(elegido);
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+  const fecha = info.ultimaVenta ? info.ultimaVenta.replace('T', ' ').slice(0, 16) : 'sin ventas';
+  const cajaAbierta = bd.cajaAbierta();
+  const c = await dialog.showMessageBox(ventana, {
+    type: 'warning',
+    buttons: ['Cancelar', 'Restaurar este respaldo'],
+    defaultId: 0,
+    cancelId: 0,
+    title: 'Restaurar respaldo',
+    message: `¿Reemplazar los datos actuales por este respaldo?`,
+    detail:
+      `${path.basename(elegido)}\n${info.productos} productos · ${info.ventas} ventas · última venta: ${fecha}\n\n` +
+      'Todo lo registrado después de ese respaldo dejará de verse. Antes de restaurar se guarda una copia ' +
+      'de los datos actuales en la carpeta de respaldos, por si necesita volver atrás.' +
+      (cajaAbierta ? '\n\nOjo: hay una caja abierta en este momento.' : ''),
+  });
+  if (c.response !== 1) return { ok: false, error: 'cancelado' };
+  let copia;
+  try {
+    copia = respaldar('antes-de-restaurar');
+  } catch (e) {
+    return { ok: false, error: `No se pudo respaldar los datos actuales, no se restauró nada: ${e.message}` };
+  }
+  const archivo = bd.archivo;
+  bd.cerrar();
+  bd = null;
+  let resultado = { ok: true, valor: copia };
+  try {
+    fs.copyFileSync(elegido, archivo + '.restaurar');
+    fs.renameSync(archivo + '.restaurar', archivo);
+  } catch (e) {
+    resultado = { ok: false, error: `No se pudo restaurar: ${e.message}. Siguen los datos de antes.` };
+  }
+  try {
+    bd = await BaseDatos.abrir(archivo);
+  } catch (e) {
+    // El respaldo no abrió: se vuelve a la copia de los datos que había.
+    fs.copyFileSync(copia, archivo);
+    bd = await BaseDatos.abrir(archivo);
+    resultado = { ok: false, error: `El respaldo no se pudo abrir (${e.message}). Siguen los datos de antes.` };
+  }
+  sesion = null;
+  return resultado;
+});
+
 ipcMain.handle('elegirCarpeta', async () => {
   if (!esAdmin()) return { ok: false, error: 'Solo el administrador puede hacer esto' };
   const r = await dialog.showOpenDialog(ventana, {

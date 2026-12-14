@@ -2928,6 +2928,15 @@ $('#cfg-respaldar').addEventListener('click', async () => {
   else if (r.error !== 'cancelado') error(r.error);
 });
 
+$('#cfg-restaurar').addEventListener('click', async () => {
+  if (venta.items.length) return error('Hay una venta sin cobrar. Termínela o vacíe el pedido antes de restaurar.');
+  const r = await window.caja.restaurarRespaldo();
+  if (r.ok) {
+    await mostrarIngreso();
+    aviso(`Respaldo restaurado. Los datos anteriores quedaron guardados en ${r.valor}`, 'ok');
+  } else if (r.error !== 'cancelado') error(r.error);
+});
+
 // ------------------------------------------------------------------
 // Atajos de teclado
 // ------------------------------------------------------------------
