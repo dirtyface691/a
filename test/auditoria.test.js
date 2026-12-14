@@ -1,7 +1,5 @@
 'use strict';
 // Pruebas de la auditoría de diciembre 2026: casos límite, datos maliciosos y carga.
-// Las pruebas marcadas con { todo } describen fallas encontradas que aún no se corrigen:
-// se ejecutan y muestran su resultado, pero no hacen fallar la suite.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -169,41 +167,88 @@ test('carga: 3.000 ventas, se reabre igual y la integridad cuadra', async () => 
   assert.ok(otra.verificarIntegridad().ok);
 });
 
-// ---------- fallas encontradas (pendientes de corregir) ----------
+// ---------- fallas encontradas en la auditoría (corregidas) ----------
 
-test('FALLA: un producto por unidad no debería venderse en fracciones', { todo: 'falta validar unidad en la venta' }, async () => {
+test('un producto por unidad no debería venderse en fracciones', async () => {
   const { bd, bebida } = await conCaja();
   assert.throws(() => bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 0.5 }], medio_pago: 'efectivo' }));
 });
 
-test('FALLA: un pago en efectivo absurdo (código de barras escaneado en "Pagó con") debería rechazarse', { todo: 'falta tope razonable al monto recibido' }, async () => {
+test('un pago en efectivo absurdo (código de barras escaneado en "Pagó con") debería rechazarse', async () => {
   const { bd, bebida } = await conCaja();
   assert.throws(() => bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 1 }], pagos: [{ medio: 'efectivo', monto: 7801234567890 }] }));
 });
 
-test('FALLA: un retiro de caja no debería dejar el efectivo esperado en negativo', { todo: 'falta validar el egreso contra el efectivo de la caja' }, async () => {
+test('un retiro de caja no debería dejar el efectivo esperado en negativo', async () => {
   const { bd } = await conCaja();
   assert.throws(() => bd.movimientoCaja({ tipo: 'egreso', monto: 999999, motivo: 'retiro' }));
 });
 
-test('FALLA: un producto desactivado no debería poder venderse', { todo: 'calcularVenta no revisa activo' }, async () => {
+test('un producto desactivado no debería poder venderse', async () => {
   const { bd } = await conCaja();
   const p = bd.guardarProducto({ codigo: 'X', nombre: 'Descontinuado', precio: 100, stock: 5, activo: 0 });
   assert.throws(() => bd.registrarVenta({ items: [{ producto_id: p.id, cantidad: 1 }], medio_pago: 'efectivo' }));
 });
 
-test('FALLA: el conteo de inventario no debería aceptar stock negativo', { todo: 'ajustarStock acepta stock_contado < 0' }, async () => {
+test('el conteo de inventario no debería aceptar stock negativo', async () => {
   const { bd, bebida } = await conCaja();
   assert.throws(() => bd.ajustarStock({ producto_id: bebida.id, stock_contado: -5 }));
 });
 
-test('FALLA: dos usuarios no deberían compartir PIN (el del cajero autorizaría como admin)', { todo: 'falta exigir PIN único' }, async () => {
+test('dos usuarios no deberían compartir PIN (el del cajero autorizaría como admin)', async () => {
   const { bd } = await nueva();
   bd.crearPrimerAdmin({ nombre: 'Admin', pin: '1234' });
   assert.throws(() => bd.guardarUsuario({ nombre: 'Cajero', rol: 'cajero', pin: '1234' }));
 });
 
-test('FALLA: un costo absurdo en la recepción debería rechazarse', { todo: 'falta tope de costo' }, async () => {
+test('un costo absurdo en la recepción debería rechazarse', async () => {
   const { bd, bebida } = await conCaja();
   assert.throws(() => bd.entradaMercaderia({ items: [{ producto_id: bebida.id, cantidad: 1, costo: 1e15 }] }));
+});
+
+test('una compra pagada con vale se devuelve como vale, no en efectivo', async () => {
+  const { bd, bebida } = await conCaja();
+  const v = bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 1 }], medio_pago: 'debito' });
+  const d = bd.devolver({ venta_id: v.id, items: [{ venta_item_id: v.items[0].id, cantidad: 1 }], medio: 'vale', motivo: 'cambio' });
+  const v2 = bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 1 }], pagos: [{ medio: 'vale', monto: 1500, referencia: d.vale_codigo }] });
+  const item = v2.items[0].id;
+  assert.throws(() => bd.devolver({ venta_id: v2.id, items: [{ venta_item_id: item, cantidad: 1 }], medio: 'efectivo', motivo: 'x' }), /como vale/);
+  const d2 = bd.devolver({ venta_id: v2.id, items: [{ venta_item_id: item, cantidad: 1 }], medio: 'vale', motivo: 'x' });
+  assert.strictEqual(d2.total, 1500);
+});
+
+test('un producto por unidad no se devuelve en fracciones', async () => {
+  const { bd, bebida } = await conCaja();
+  const v = bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 2 }], medio_pago: 'efectivo' });
+  assert.throws(() => bd.devolver({ venta_id: v.id, items: [{ venta_item_id: v.items[0].id, cantidad: 0.5 }], medio: 'efectivo', motivo: 'x' }), /por unidad/);
+});
+
+test('retiro de caja: se permite hasta el efectivo que hay y queda quién autorizó', async () => {
+  const { bd, bebida } = await conCaja();
+  const admin = bd.crearPrimerAdmin({ nombre: 'Admin', pin: '1234' });
+  const cajero = bd.guardarUsuario({ nombre: 'Cajero', rol: 'cajero', pin: '1111' });
+  bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 2 }], medio_pago: 'efectivo' });
+  assert.throws(() => bd.movimientoCaja({ tipo: 'egreso', monto: 23001, motivo: 'retiro' }), /no se puede retirar/);
+  bd.movimientoCaja({ tipo: 'egreso', monto: 23000, motivo: 'retiro', usuario_id: cajero.id, autoriza_id: admin.id });
+  assert.strictEqual(bd.resumenCaja(bd.cajaAbierta().id).efectivoEsperado, 0);
+  assert.match(bd.reporteAuditoria('2000-01-01', '2100-01-01', 'Retiro')[0].detalle, /autorizó Admin/);
+});
+
+test('las ventas normales siguen funcionando con los topes nuevos', async () => {
+  const { bd, bebida, pan } = await conCaja();
+  const v = bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 3 }, { producto_id: pan.id, cantidad: 0.75 }], pagos: [{ medio: 'efectivo', monto: 20000 }] });
+  assert.strictEqual(v.total, 4500 + Math.round(0.75 * 2490));
+  assert.strictEqual(v.vuelto, 20000 - v.total);
+  assert.throws(() => bd.guardarProducto({ codigo: 'Z', nombre: 'Caro', precio: 7801234567890 }), /demasiado alto/);
+  assert.throws(() => bd.registrarVenta({ items: [{ producto_id: bebida.id, cantidad: 7801234567890 }], medio_pago: 'efectivo' }), /demasiado alta/);
+});
+
+test('estado interno: se guarda, se lee y no aparece en la configuración', async () => {
+  const { bd, archivo } = await nueva();
+  bd.guardarEstado('intentos_pin', { fallidos: 3, rondas: 1, hasta: 123 });
+  bd.cerrar();
+  const otra = await BaseDatos.abrir(archivo);
+  assert.deepStrictEqual(otra.leerEstado('intentos_pin'), { fallidos: 3, rondas: 1, hasta: 123 });
+  assert.strictEqual(otra.leerEstado('no-existe', 'x'), 'x');
+  assert.ok(!('intentos_pin' in otra.obtenerConfig()));
 });

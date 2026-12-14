@@ -226,7 +226,9 @@ function documentoTabla(titulo, subtitulo, columnas, filas, cfg) {
 
 function csv(columnas, filas) {
   const celda = (v) => {
-    const s = String(v ?? '');
+    let s = String(v ?? '');
+    // Un texto que empieza con =, +, @ o - (y no es un número) Excel lo ejecuta como fórmula: se le antepone '.
+    if (/^[=+@\t\r]/.test(s) || (/^-/.test(s) && !/^-[\d.,]+$/.test(s))) s = `'${s}`;
     return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lineas = [columnas.map((c) => celda(c.titulo)).join(';')];

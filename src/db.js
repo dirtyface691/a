@@ -244,6 +244,12 @@ CREATE TABLE IF NOT EXISTS auditoria (
   detalle TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_auditoria_fecha ON auditoria(fecha);
+-- Estado interno (intentos de PIN, último respaldo externo). No es configuración editable.
+CREATE TABLE IF NOT EXISTS estado (
+  clave TEXT PRIMARY KEY,
+  valor TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_devitems_ventaitem ON devolucion_items(venta_item_id);
 CREATE TABLE IF NOT EXISTS usuarios (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -345,6 +351,11 @@ function ahora() {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
+
+// Topes de sentido común: un precio o costo mayor es casi seguro un error de tipeo o un código escaneado donde no iba.
+const MONTO_MAXIMO = 100000000; // $100 millones
+const CANTIDAD_MAXIMA = 100000;
+const VUELTO_MAXIMO = 200000;
 
 function entero(valor, campo) {
   const n = Number(valor);
@@ -799,6 +810,21 @@ class BaseDatos {
     return { reparados: stock.length, ...this.verificarIntegridad() };
   }
 
+  // ---------- estado interno ----------
+  leerEstado(clave, porDefecto = null) {
+    const f = this.uno('SELECT valor FROM estado WHERE clave = ?', [clave]);
+    if (!f) return porDefecto;
+    try {
+      return JSON.parse(f.valor);
+    } catch {
+      return porDefecto;
+    }
+  }
+
+  guardarEstado(clave, valor) {
+    this.transaccion(() => this.ejecutar('INSERT OR REPLACE INTO estado (clave, valor) VALUES (?, ?)', [clave, JSON.stringify(valor)]));
+  }
+
   // ---------- configuración ----------
   obtenerConfig() {
     const cfg = {};
@@ -864,6 +890,7 @@ class BaseDatos {
     const precio = entero(datos.precio ?? 0, 'Precio');
     const costo = entero(datos.costo ?? 0, 'Costo');
     if (precio < 0 || costo < 0) throw new Error('El precio y el costo no pueden ser negativos');
+    if (precio > MONTO_MAXIMO || costo > MONTO_MAXIMO) throw new Error('El precio o el costo es demasiado alto: revise si está bien escrito');
     const stockMinimo = numero(datos.stock_minimo ?? 0, 'Stock mínimo');
     // Al editar, los campos que no se envían conservan su valor (por ejemplo, desde la importación CSV).
     const actual = datos.id ? this.productoPorId(Number(datos.id)) || {} : {};
@@ -1009,6 +1036,7 @@ class BaseDatos {
     if (!p) throw new Error('Producto no encontrado');
     const nuevo = entero(costoNuevo, 'Costo');
     if (nuevo < 0) throw new Error('El costo no puede ser negativo');
+    if (nuevo > MONTO_MAXIMO) throw new Error(`El costo de "${nombreCompleto(p)}" es demasiado alto: revise si está bien escrito`);
     let costo = nuevo;
     if (this.obtenerConfig().metodo_costo !== 'ultimo') {
       const previo = Math.max(p.stock, 0);
@@ -1064,6 +1092,7 @@ class BaseDatos {
   // Ajuste por inventario: deja el stock de la bodega en la cantidad contada.
   ajustarStock({ producto_id, stock_contado, nota = '', bodega_id = null, usuario_id = null }) {
     const contado = numero(stock_contado, 'Stock contado');
+    if (contado < 0) throw new Error('El stock contado no puede ser negativo');
     return this.transaccion(() => {
       if (!this.productoPorId(producto_id)) throw new Error('Producto no encontrado');
       this._ajustarA(producto_id, contado, bodega_id, nota || 'Ajuste por inventario', '', usuario_id);
@@ -1330,7 +1359,7 @@ class BaseDatos {
   }
 
   // Ingreso o retiro de dinero de la caja que no es una venta (sencillo, pago a un proveedor, retiro del dueño).
-  movimientoCaja({ tipo, monto, motivo, usuario_id = null }) {
+  movimientoCaja({ tipo, monto, motivo, usuario_id = null, autoriza_id = null }) {
     const caja = this.cajaAbierta();
     if (!caja) throw new Error('No hay una caja abierta');
     if (!['ingreso', 'egreso'].includes(tipo)) throw new Error('Tipo de movimiento no válido');
@@ -1338,6 +1367,10 @@ class BaseDatos {
     if (m <= 0) throw new Error('El monto debe ser mayor que cero');
     const mot = String(motivo || '').trim();
     if (!mot) throw new Error('Escriba el motivo');
+    if (tipo === 'egreso') {
+      const hay = this.resumenCaja(caja.id).efectivoEsperado;
+      if (m > hay) throw new Error(`En la caja debería haber ${hay} en efectivo: no se puede retirar ${m}`);
+    }
     return this.transaccion(() => {
       this.ejecutar('INSERT INTO caja_movimientos (caja_id, fecha, tipo, monto, motivo, usuario_id) VALUES (?, ?, ?, ?, ?, ?)', [
         caja.id,
@@ -1348,7 +1381,8 @@ class BaseDatos {
         usuario_id,
       ]);
       const id = this.ultimoId();
-      this.auditar(tipo === 'ingreso' ? 'Ingreso de dinero a caja' : 'Retiro de dinero de caja', `${m}: ${mot}`, usuario_id);
+      const aut = autoriza_id && autoriza_id !== usuario_id ? ` (autorizó ${this._nombreUsuario(autoriza_id)})` : '';
+      this.auditar(tipo === 'ingreso' ? 'Ingreso de dinero a caja' : 'Retiro de dinero de caja', `${m}: ${mot}${aut}`, usuario_id);
       return this.uno('SELECT * FROM caja_movimientos WHERE id = ?', [id]);
     });
   }
@@ -1549,8 +1583,11 @@ class BaseDatos {
     const lineas = items.map((it) => {
       const p = this.productoPorId(it.producto_id);
       if (!p) throw new Error('Producto no encontrado');
+      if (!p.activo) throw new Error(`"${nombreCompleto(p)}" está desactivado: no se puede vender`);
       const cantidad = numero(it.cantidad, 'Cantidad');
       if (cantidad <= 0) throw new Error(`Cantidad no válida para ${p.nombre}`);
+      if (cantidad > CANTIDAD_MAXIMA) throw new Error(`La cantidad de "${p.nombre}" es demasiado alta: revise si está bien escrita`);
+      if ((p.unidad || 'un') === 'un' && !Number.isInteger(cantidad)) throw new Error(`"${nombreCompleto(p)}" se vende por unidad: la cantidad debe ser entera`);
       // El precio se toma de la base, no de la pantalla, salvo que se haya cambiado a mano.
       const precio = it.precio === undefined || it.precio === null ? p.precio : entero(it.precio, 'Precio');
       if (precio < 0) throw new Error('El precio no puede ser negativo');
@@ -1653,6 +1690,7 @@ class BaseDatos {
       throw new Error(lista.length === 1 && efectivo ? 'El monto recibido es menor que el total' : `Faltan ${total - noEfectivo - efectivo} por pagar`);
     }
     const vuelto = noEfectivo + efectivo - total;
+    if (vuelto > VUELTO_MAXIMO) throw new Error(`El vuelto sería ${vuelto}: revise el monto recibido (¿se escaneó un código en "Pagó con"?)`);
     // Validaciones de vales y cuenta corriente. Si el mismo vale aparece dos veces, se suman.
     const porVale = new Map();
     for (const pg of lista.filter((x) => x.medio === 'vale')) porVale.set(pg.referencia, (porVale.get(pg.referencia) || 0) + pg.monto);
@@ -1776,6 +1814,8 @@ class BaseDatos {
     if (!MEDIOS_DEVOLUCION.includes(medio)) throw new Error('Forma de devolución no válida');
     if (medio === 'cuenta' && !venta.cliente_id) throw new Error('La venta no tiene cliente: no se puede abonar a su cuenta');
     if (!Array.isArray(items) || !items.length) throw new Error('Elija qué productos se devuelven');
+    // Lo pagado con vale vuelve como vale: así un vale no se convierte en efectivo.
+    if (medio !== 'vale' && venta.pagos.some((pg) => pg.medio === 'vale')) throw new Error('Esta venta se pagó con un vale: la devolución se entrega como vale');
     const mot = String(motivo || '').trim();
     if (!mot) throw new Error('Escriba el motivo de la devolución');
     // El descuento general de la venta se reparte en proporción a cada línea.
@@ -1786,6 +1826,8 @@ class BaseDatos {
         const vi = venta.items.find((x) => x.id === Number(it.venta_item_id));
         if (!vi) throw new Error('El producto no es de esta venta');
         const cantidad = numero(it.cantidad, 'Cantidad');
+        const prod = vi.producto_id ? this.productoPorId(vi.producto_id) : null;
+        if (prod && (prod.unidad || 'un') === 'un' && !Number.isInteger(cantidad)) throw new Error(`"${vi.nombre}" se devuelve por unidad: la cantidad debe ser entera`);
         if (cantidad > vi.cantidad - vi.devuelto + 1e-9) throw new Error(`De "${vi.nombre}" se pueden devolver como máximo ${vi.cantidad - vi.devuelto}`);
         const monto = Math.round(((vi.subtotal * cantidad) / vi.cantidad) * factor);
         return { vi, cantidad, monto, reingresa: it.reingresa === undefined ? true : !!it.reingresa };
@@ -2383,6 +2425,10 @@ class BaseDatos {
       throw new Error('El usuario nuevo necesita un PIN');
     }
     const nuevoPin = pin === undefined || pin === null || pin === '' ? null : validarPin(pin);
+    // Cada usuario con su PIN: si se repitiera, la autorización (que pide solo el PIN) no sabría de quién es.
+    if (nuevoPin && this.todos('SELECT * FROM usuarios WHERE activo = 1 AND id <> ?', [uid || 0]).some((u) => this._pinCorrecto(u, nuevoPin))) {
+      throw new Error('Ese PIN ya lo usa otro usuario: elija otro');
+    }
     return this.transaccion(() => {
       let idFinal = uid;
       if (uid) {
